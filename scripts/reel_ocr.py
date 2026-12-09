@@ -99,6 +99,19 @@ def fingerprint(blocks: list[dict], min_score: float = 0.5) -> str:
     return "\u0001".join(_norm(b["text"]) for b in usable)
 
 
+def confidence(blocks: list[dict], min_score: float = 0.5) -> dict:
+    """可用文本块的置信度：{"mean","min","n"}。n==0 表示没认出任何字。
+
+    「没认出字」和「认出一串不可靠的字」是两件事：前者是空画面，后者拿去判重
+    会把两帧不同画面并成一帧 —— 静默丢证据，比多留几帧严重。
+    """
+    usable = [float(b.get("score", 0)) for b in blocks
+              if float(b.get("score", 0)) >= min_score and b.get("text")]
+    if not usable:
+        return {"mean": 0.0, "min": 0.0, "n": 0}
+    return {"mean": sum(usable) / len(usable), "min": min(usable), "n": len(usable)}
+
+
 def text_of(blocks: list[dict], min_score: float = 0.5) -> str:
     """给人看的一行文本（进 keyframes.json，不印在图面上）。"""
     usable = [b for b in blocks if float(b.get("score", 0)) >= min_score and b.get("text")]

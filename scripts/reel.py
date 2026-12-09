@@ -120,6 +120,11 @@ def cmd_keyframes(a) -> int:
                 b = blocks.get(os.path.join(outdir, kf["frame"]), [])
                 kf["text"] = ocr.text_of(b, a.ocr_min_score)
                 kf["_fp"] = ocr.fingerprint(b, a.ocr_min_score)
+                conf = ocr.confidence(b, a.ocr_min_score)
+                kf["text_confidence"] = round(conf["mean"], 3) if conf["n"] else None
+                # 空画面不算「不可靠」：那是没字，交给无字规则处理
+                kf["text_degraded"] = bool(conf["n"]) and conf["mean"] < a.ocr_degrade_below
+                kf["_degraded"] = kf["text_degraded"]
         except ocr.OcrError as exc:
             ocr_note = str(exc)
             print("OCR 未生效（继续出图）：%s" % exc, file=sys.stderr)
@@ -134,9 +139,11 @@ def cmd_keyframes(a) -> int:
                 ratio = dif.area_ratio(arr[prev["_idx"]], arr[kf["_idx"]])
                 same_text = bool(kf.get("_fp")) and kf.get("_fp") == prev.get("_fp")
                 both_blank = not kf.get("_fp") and not prev.get("_fp")
+                both_shaky = bool(kf.get("_degraded")) and bool(prev.get("_degraded"))
                 # 有字：文字相同 + 画面变化不大 -> 同一张卡
+                # 两边都认不准：相同的乱码不算证据，必须画面几乎没变才敢并
                 # 无字：口播/空镜里没字的帧彼此差别只有人动，给更严的面积闸
-                if (same_text and ratio < 0.5) or (both_blank and ratio < 0.25):
+                if dif.same_card(ratio, same_text, both_blank, both_shaky):
                     text_dropped += 1
                     continue
             kept.append(kf)
@@ -201,6 +208,7 @@ def cmd_keyframes(a) -> int:
             "dedupe_text": bool(a.ocr_cmd) and bool(a.dedupe_text),
             "ocr": bool(a.ocr_cmd),
             "ocr_min_score": a.ocr_min_score,
+            "ocr_degrade_below": a.ocr_degrade_below,
             "long_edge": a.long_edge,
             "min_cell_width": a.min_cell_width,
         },
@@ -419,8 +427,9 @@ def cmd_find(a) -> int:
         return 1
     print("命中 %d 处：" % len(hits))
     for kf in hits:
-        print("  %6.2fs  %s  %s" % (kf["t"], kf["frame"],
-                                    (kf.get("text") or "")[:60]))
+        flag = "  [文本不可靠，需原分辨率核对]" if kf.get("text_degraded") else ""
+        print("  %6.2fs  %s  %s%s" % (kf["t"], kf["frame"],
+                                      (kf.get("text") or "")[:60], flag))
     return 0
 
 
@@ -481,6 +490,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "给了它才会把屏幕文字写进 keyframes.json")
     k.add_argument("--dedupe-text", action="store_true", dest="dedupe_text",
                    help="按 OCR 文本指纹去重：文字完全相同且画面变化面积 <0.5 就丢")
+    k.add_argument("--ocr-degrade-below", type=float, default=0.60,
+                   dest="ocr_degrade_below",
+                   help="OCR 文本置信度低于此值标 text_degraded，且不跨该档判重")
     k.add_argument("--ocr-min-score", type=float, default=0.5, dest="ocr_min_score",
                    help="OCR 置信度下限，低于它不计入文本指纹")
     k.add_argument("--no-sheets", action="store_true", help="只出 JSON 与原帧")

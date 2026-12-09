@@ -219,6 +219,22 @@ def limit_reasons(*, wanted: int, kept: int, max_frames: int,
     return out
 
 
+def same_card(ratio: float, same_text: bool, both_blank: bool,
+              both_shaky: bool = False) -> bool:
+    """两帧是不是「同一张卡」—— 该不该并掉后一帧。
+
+    ratio 是强变化块占比。三条规则，优先级从上到下：
+      1. 文字相同且不都不可靠：画面变动不大就并（同一张卡、讲者在动）
+      2. 文字相同但两边都认不准：相同的乱码不算证据，必须画面几乎没变
+      3. 都没字：口播/空镜，只靠面积闸
+    """
+    if same_text:
+        return ratio < (0.25 if both_shaky else 0.5)
+    if both_blank:
+        return ratio < 0.25
+    return False
+
+
 def _trim_even(picks: list[int], k: int) -> list[int]:
     """按时间均匀裁剪到 k 个，保留首末。"""
     if len(picks) <= k:
