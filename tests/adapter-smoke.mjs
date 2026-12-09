@@ -2,8 +2,22 @@
  * 适配器冒烟测试：不启动宿主，用假 ctx 验证插件注册与 CLI 调用链路。
  * 用法：node tests/adapter-smoke.mjs "<视频路径>"
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { apply, name, inject } from '../plugin/index.js';
+
+// BOM 守卫：scripts/ocr_windows.ps1 必须带 UTF-8 BOM。
+// 任何编辑器/脚本重写这个文件都可能吃掉 BOM，而 powershell.exe 5.1 没有 BOM 会按 ANSI 读，
+// 中文注释直接把语法打崩 —— 这一步静默坏过一次，所以在这里钉住。
+{
+  const ps1 = new URL('../scripts/ocr_windows.ps1', import.meta.url);
+  const head = fs.readFileSync(ps1).subarray(0, 3);
+  const ok = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
+  console.log('ocr_windows.ps1 BOM: ' + (ok ? 'ok' : 'MISSING'));
+  if (!ok) {
+    throw new Error('scripts/ocr_windows.ps1 缺少 UTF-8 BOM：powershell.exe 5.1 会按 ANSI 读，中文会语法错');
+  }
+}
 
 const regs = [];
 const ctx = { tools: { register: (def) => regs.push(def) } };

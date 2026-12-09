@@ -1,18 +1,18 @@
-# ocr_windows.ps1 - Windows 内置 OCR 适配器（零安装，无需 Python 依赖）
+﻿# ocr_windows.ps1 - Windows 内置 OCR 适配器（零安装，无需 Python 依赖）
 # 契约同 scripts/ocr_rapidocr.py：接收 N 个图片路径，每个图输出一行 JSON。
 # 必须用 powershell.exe 5.1 运行（pwsh 7 加载不了 WinRT 类型）。
-# 注意：WinRT 类型先装进变量再用，别在后面的语句里直接写类型字面量 ——
-# -File 模式下类型字面量按解析期解析，而 WinRT 类型要到运行期才注册。
+# ⚠ 本文件必须带 UTF-8 BOM：5.1 无 BOM 时按 ANSI 读，中文注释会把语法打崩。
+#   任何编辑工具重写本文件都可能吃掉 BOM —— tests/adapter-smoke.mjs 里有断言守着。
+# 另外两坑：WinRT 类型要先赋给变量再用（-File 模式下类型字面量按解析期解析）；
+#          管道默认控制台代码页，中文会乱码，要钉 OutputEncoding。
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Paths)
 $ErrorActionPreference = 'Stop'
-# 管道默认按控制台代码页输出，中文会乱码；钉成 UTF-8 与调用方的解码一致
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 $AsTaskExt = [System.WindowsRuntimeSystemExtensions]
 $OcrEngine = [Windows.Media.Ocr.OcrEngine, Windows.Media, ContentType=WindowsRuntime]
 $Language = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
 $StorageFile = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-$FileAccessMode = [Windows.Storage.FileAccessMode, Windows.Storage, ContentType=WindowsRuntime]
 $BitmapDecoder = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $SoftwareBitmap = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $OcrResult = [Windows.Media.Ocr.OcrResult, Windows.Media, ContentType=WindowsRuntime]
@@ -35,7 +35,8 @@ foreach ($p in $Paths) {
   try {
     $full = (Resolve-Path -LiteralPath $p).ProviderPath
     $file = Await ($StorageFile::GetFileFromPathAsync($full)) $StorageFile
-    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime])
+    $rasType = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) $rasType
     $decoder = Await ($BitmapDecoder::CreateAsync($stream)) $BitmapDecoder
     $bmp = Await ($decoder.GetSoftwareBitmapAsync()) $SoftwareBitmap
     $res = Await ($engine.RecognizeAsync($bmp)) $OcrResult
