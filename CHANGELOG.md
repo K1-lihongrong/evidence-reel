@@ -1,5 +1,22 @@
 # 更新记录
 
+## v1.1.1 — 2026-12-09
+
+### 修复
+
+- **`--ocr-cmd` 路径含空格时必然失败**（"系统找不到指定的文件"）。根因是 `shlex.split(posix=False)`
+  把引号**原样留在 token 里**，`CreateProcess` 拿着带引号的路径找不到文件。现在 Windows 上改用
+  `CommandLineToArgvW`（与 `CreateProcess` 同一套规则），其他平台用 `shlex` posix 模式，两种写法都对：
+  JSON 数组与整段加引号。
+- **找不到可执行文件时不再抛 `FileNotFoundError`**，改为 `OcrCommandError` + 两条能照着改的示例，
+  并**退出码 2**（用户显式给了 OCR 命令却用不上，不该静默降级成无文字）。
+
+### 文档
+
+- `SKILL.md`：字幕轨优先于 OCR，并说明 `text_degraded` 的帧必须回原帧核对。
+- `README` 与 `--ocr-cmd` 相关段落同步两种写法。
+- 补 `tests/test_ocr_cmd.py`（9 项）：引号剥离、JSON 数组、反斜杠保留、报错里带示例。
+
 ## v1.1.0 — 2026-12-09
 
 对着 sense-now 与 dsh-omni 的实测对比做过一轮取舍，只补两个诚实可修的短板；

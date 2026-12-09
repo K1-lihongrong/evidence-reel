@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 
 
@@ -20,10 +21,45 @@ class OcrError(RuntimeError):
     pass
 
 
-def parse_cmd(spec: str) -> list[str]:
-    """--ocr-cmd 既可以是一行命令（按 shell 规则切分），也可以是 JSON 数组。
+class OcrCommandError(OcrError):
+    """命令本身有问题（找不到可执行文件、引号没用对），不是 OCR 跑挂了。
 
-    路径含空格时必须用 JSON 数组，否则引号规则很容易踩坑。
+    这两种失败必须分开：前者是用户得改命令行，后者换一张图或重试可能就好了。
+    """
+
+
+def _split_windows(spec: str) -> list[str] | None:
+    r"""用 Windows 自己的命令行解析器切分（CommandLineToArgvW）。
+
+    为什么不能用 shlex：posix=True 会把反斜杠当转义符，`E:\path` 被啃成 `E:path`；
+    posix=False 又把引号原样留在 token 里，`"C:\a b\py.exe"` 变成带引号的字符串，
+    于是 CreateProcess 找不到文件 —— 这正是踩过的坑。CommandLineToArgvW 与实际
+    CreateProcess 用同一套规则，引号、反斜杠、空格都对。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        fn = shell32.CommandLineToArgvW
+        fn.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        fn.restype = ctypes.POINTER(wintypes.LPWSTR)
+        argc = ctypes.c_int(0)
+        argv = fn(spec, ctypes.byref(argc))
+        if not argv:
+            return None
+        try:
+            return [argv[i] for i in range(argc.value)]
+        finally:
+            ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+    except Exception:
+        return None
+
+
+def parse_cmd(spec: str) -> list[str]:
+    """--ocr-cmd 既可以是命令行（按平台规则切分），也可以是 JSON 数组。
+
+    JSON 数组永远最稳：路径含空格、含引号、含中文都绕过了切分这一层。
     """
     spec = (spec or "").strip()
     if not spec:
@@ -36,13 +72,36 @@ def parse_cmd(spec: str) -> list[str]:
         if not isinstance(parts, list) or not parts:
             raise OcrError("--ocr-cmd 的 JSON 数组必须是非空字符串数组")
         return [str(p) for p in parts]
-    return shlex.split(spec, posix=False)
+    parts = (_split_windows(spec) if os.name == "nt"
+             else shlex.split(spec, posix=True))
+    if not parts:
+        raise OcrError("--ocr-cmd 切分后为空：%r" % spec)
+    return parts
+
+
+def ensure_exe(cmd: list[str]) -> None:
+    """命令的可执行文件找不到时，给一条能照着改的报错，而不是 FileNotFoundError。"""
+    if not cmd:
+        raise OcrCommandError("--ocr-cmd 为空")
+    exe = cmd[0]
+    if os.path.isfile(exe) or shutil.which(exe):
+        return
+    hint = (
+        "找不到 OCR 命令的可执行文件：%r\n"
+        "  路径含空格时两种写法都行，JSON 数组最稳：\n"
+        "    --ocr-cmd '[\"C:/Python312/python.exe\",\"<仓库>/scripts/ocr_rapidocr.py\"]'\n"
+        "  或者整段加引号（按 Windows 命令行规则切分）：\n"
+        "    --ocr-cmd \"C:/Program Files/Python/python.exe <仓库>/scripts/ocr_rapidocr.py\""
+        % exe
+    )
+    raise OcrCommandError(hint)
 
 
 def run_batch(cmd: list[str], images: list[str], timeout: float = 900.0) -> dict[str, list[dict]]:
     """一次进程跑完所有图，返回 {图片路径: [块]}。"""
     if not images:
         return {}
+    ensure_exe(cmd)
     out: dict[str, list[dict]] = {}
     # Windows 上子进程的 stdout 默认按 ANSI 代码页（GBK）编码，而我们按 UTF-8 读，
     # 中文识别结果就会变成替换字符 —— 实测「熬夜负债·账单01」会读成「��ҹ��ծ���˵�01」。

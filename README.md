@@ -60,10 +60,13 @@ python scripts\reel.py ocr-check
 加上文字之后这样用：
 
 ```powershell
-# OCR 命令用 JSON 数组给，路径含空格也不怕
+# OCR 命令两种写法都行。路径含空格时 JSON 数组最稳：
 $ocr = '["E:/.LLM-AGENTS/Tools/Python_virtual_library/rapidocr/Scripts/python.exe",
          "<本仓库>/scripts/ocr_rapidocr.py"]'
 python scripts\reel.py keyframes "视频.mp4" -o "帧证/视频名" --ocr-cmd $ocr --dedupe-text
+
+# 也可以整段加引号（按 Windows 命令行规则切分，会正确剥掉引号）
+$ocr = '"C:/Program Files/Python/python.exe" "<本仓库>/scripts/ocr_rapidocr.py"'
 
 # 有了文字就能按关键词定位
 python scripts\reel.py find "帧证/视频名" 透支

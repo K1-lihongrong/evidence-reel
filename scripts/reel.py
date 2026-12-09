@@ -171,6 +171,10 @@ def cmd_keyframes(a) -> int:
                 # 空画面不算「不可靠」：那是没字，交给无字规则处理
                 kf["text_degraded"] = bool(conf["n"]) and conf["mean"] < a.ocr_degrade_below
                 kf["_degraded"] = kf["text_degraded"]
+        except ocr.OcrCommandError as exc:
+            # 用户显式给了 OCR 命令却用不上：说清楚、退出 2，不静默降级成无文字
+            print("错误：%s" % exc, file=sys.stderr)
+            return 2
         except ocr.OcrError as exc:
             ocr_note = str(exc)
             print("OCR 未生效（继续出图）：%s" % exc, file=sys.stderr)
@@ -344,7 +348,11 @@ def cmd_ocr_check(a) -> int:
     candidates = []
 
     if a.ocr_cmd:
-        candidates.append(("--ocr-cmd 显式指定", ocr.parse_cmd(a.ocr_cmd)))
+        try:
+            candidates.append(("--ocr-cmd 显式指定", ocr.parse_cmd(a.ocr_cmd)))
+        except ocr.OcrError as exc:
+            print("错误：%s" % exc, file=sys.stderr)
+            return 2
 
     # PATH 上的 rapidocr 是裸 CLI，输出不是我们的 JSON 契约 —— 不可直接用。
     # 但它和同 venv 的 python.exe 在同一层 Scripts/ 下，可以据此找到能用适配器的解释器。
