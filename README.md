@@ -114,6 +114,30 @@ plugin/                  DSH 插件（薄适配器，只调 CLI）
 
 ---
 
+## DSH 插件（可选）
+
+plugin/ 是 DSH 的薄适配器：注册两个工具 evidence_reel / evidence_reel_frame，
+实现就是 spawn CLI + 把 JSON 变结构化结果，**不含任何图像逻辑**。算法只有一份，在 scripts/reel.py。
+
+装法（profile 目录 = ~/.dsh/profiles/desktop）：
+
+1. package.json 的 dependencies 加 "dsh-evidence-reel": "link:<本仓库>/plugin"，
+   并把它加进 dsh.profile.bundles；
+2. pnpm install；
+3. 重启 DSH —— 工具表里出现 evidence_reel。
+
+不启动宿主也能验：
+
+```powershell
+node tests/adapter-smoke.mjs "<视频路径>"
+```
+
+插件规范（少哪条 bundle 都不生效）：包名带 dsh- 前缀、ESM（type: module）、
+exports 至少给 . 与 ./package.json、dsh.bundle.patch 指向自带的 cordis.patch.yml、
+工具名 snake_case。
+
+---
+
 ## 关于 GPL
 
 设计思路（自适应阈值区间、分块差分、等稳定帧、图面不印元数据）参考了

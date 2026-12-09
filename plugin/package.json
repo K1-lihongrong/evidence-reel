@@ -1,0 +1,24 @@
+{
+  "name": "dsh-evidence-reel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "帧证 evidence-reel（DSH 插件）：把视频压成关键帧证据包。薄适配器，只调 CLI，不含图像逻辑。",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "dsh": ">=0.2.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

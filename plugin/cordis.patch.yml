@@ -1,0 +1,6 @@
+# 帧证 evidence-reel —— 只插入自己这一行，不动宿主配置。
+# 行 id 稳定为 evidence-reel；config 由 Config schema 里的默认值兜底。
+- insert:
+    - id: evidence-reel
+      name: ./index.js
+      config: {}
