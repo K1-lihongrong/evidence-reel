@@ -192,32 +192,20 @@ tests/ground-truth.json  三条片子的分镜切点
 docs/新机器安装.md        一页式安装 + 给 agent 的执行清单
 docs/证据使用纪律.md      四条纪律
 docs/参数与调参.md        参数速查、OCR 后端选型、按信息去重的实测
-plugin/                  DSH 插件（薄适配器，只调 CLI）
+plugin/                  DSH 插件（experimental，已冻结，只调 CLI）
 ```
 
 ---
 
-## DSH 插件（可选）
+## DSH 插件（experimental，已冻结）
 
-plugin/ 是 DSH 的薄适配器：注册两个工具 evidence_reel / evidence_reel_frame，
-实现就是 spawn CLI + 把 JSON 变结构化结果，**不含任何图像逻辑**。算法只有一份，在 scripts/reel.py。
+`plugin/` 只是把 CLI 包成工具（`evidence_reel` / `evidence_reel_frame`），让它们在 DSH 工具表里出现、
+参数由宿主校验；**没有算法，也不会再加功能**。同样的能力用技能装也能用，且改完即生效、不用重启 ——
+所以推荐路径始终是安装技能，插件只在「想要工具化调用」时才值得配。
+规范与验证：`plugin/package.json`、`plugin/cordis.patch.yml`（自带的 patch 层）、
+`tests/adapter-smoke.mjs`（假 ctx 跑一遍注册与调用，不启动宿主）。
 
-装法（profile 目录 = ~/.dsh/profiles/desktop）：
-
-1. package.json 的 dependencies 加 "dsh-evidence-reel": "link:<本仓库>/plugin"，
-   并把它加进 dsh.profile.bundles；
-2. pnpm install；
-3. 重启 DSH —— 工具表里出现 evidence_reel。
-
-不启动宿主也能验：
-
-```powershell
-node tests/adapter-smoke.mjs "<视频路径>"
-```
-
-插件规范（少哪条 bundle 都不生效）：包名带 dsh- 前缀、ESM（type: module）、
-exports 至少给 . 与 ./package.json、dsh.bundle.patch 指向自带的 cordis.patch.yml、
-工具名 snake_case。
+> 为什么冻结：它省下的只是「少拼一次命令行」，不省对话轮次；而代价是 npm 包 + profile 注册 + 重启才生效。
 
 ---
 
