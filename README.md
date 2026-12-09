@@ -14,9 +14,18 @@
 
 ---
 
-## 30 秒上手
+## 安装：交给 agent 就行
 
-环境：`ffmpeg`/`ffprobe` 在 PATH（找不到可用 `VV_FFMPEG`/`VV_FFPROBE` 指定），Python 3.10+，`numpy` + `Pillow`。
+把这句话丢给你的 agent：
+
+> 按 `docs/新机器安装.md` 装 evidence-reel，装完跑 `python scripts/reel.py ocr-check`，
+> 告诉我哪个 OCR 后端可用、多少秒一帧。
+
+那份文档里有：前提检查、三条安装命令、OCR 三选一（含体积与准确度代价）、skill 装法、
+验收线（长边 ≤1600 / 格宽 ≥320 / 帧数 ≈ 时长÷2.5）、以及**六个我亲自踩过的故障**。
+环境配置是 agent 的活，README 不再复述。
+
+## 已经装好了？常用的五条
 
 ```powershell
 # 1) 抽关键帧 + 总览图（最常用）
@@ -35,8 +44,16 @@ python scripts\reel.py strip "视频.mp4" --from 14 --to 16 --fps 4 --band botto
 python scripts\reel.py probe "视频.mp4"
 ```
 
-要屏幕文字（去重 + 检索），再加一条 OCR 命令 —— 本机 RapidOCR 装在独立 venv 里，
-所以用它的 python 跑自带适配器：
+要屏幕文字（去重 + 关键词检索）就挂一条 OCR 命令。**先自检再选后端**：
+
+```powershell
+python scripts\reel.py ocr-check
+```
+
+它现场生成测试图、把可用后端逐个跑一遍、报真实耗时；**缺的只报价不自动装**。
+后端怎么选、实测数据、`--dedupe-text` 的去重规则，都在 `docs/参数与调参.md`。
+
+加上文字之后这样用：
 
 ```powershell
 # OCR 命令用 JSON 数组给，路径含空格也不怕
@@ -47,28 +64,6 @@ python scripts\reel.py keyframes "视频.mp4" -o "帧证/视频名" --ocr-cmd $o
 # 有了文字就能按关键词定位
 python scripts\reel.py find "帧证/视频名" 透支
 ```
-
-**先自检，再决定用哪个后端：**
-
-```powershell
-python scripts\reel.py ocr-check
-```
-
-它会现场生成一张测试图，把能用的后端逐个跑一遍、报真实耗时，**缺的只报价不自动安装**
-（装一个 OCR 后端要往环境里塞 200MB 以上，这事得你点头）。选型按「够准」优先，不按「够快」优先。
-
-| | RapidOCR | Windows 内置 OCR |
-|---|---|---|
-| 安装 | ~200MB（opencv 126 + onnxruntime 52 + numpy 51） | **0**，Win10+ 自带 |
-| 速度 | 1.72 s/帧（1080 宽原帧） | **~0.35 s/帧**（实测 5 帧 1.85s 含进程启动） |
-| 中文准确度 | 高，`每天3点睡·连续3天` 全对 | 中，`白发突然变多` → `旨亵突` |
-| 适合 | 去重 + **关键词检索** | 只要去重、或不想装任何东西 |
-
-降采样提速实测过：1080→720 宽只有 **1.7 倍**（1.72→0.99 s/帧），540 和 400 不再变快 ——
-瓶颈是模型固定开销，不是像素量。所以默认不缩放，别为这点速度牺牲小字识别。
-
-`--dedupe-text` 会把「文字完全相同且画面变化面积 <0.5」的帧并掉。实测三条片子分别少 6 / 1 / 4 帧，
-镜头召回保持 100%；代价是每片多花约 30 秒。
 
 产物：
 
@@ -190,8 +185,9 @@ scripts/reel_diff.py     双路差分 + 自适应阈值 + 事件选帧 + 间隔�
 scripts/reel_layout.py   按画幅求解每张几格 + 总览图合成
 scripts/regress.py       批量回归：召回率 / 帧数 / 排版 / 耗时
 tests/ground-truth.json  三条片子的分镜切点
+docs/新机器安装.md        一页式安装 + 给 agent 的执行清单
 docs/证据使用纪律.md      四条纪律
-docs/参数与调参.md        参数速查与调参经验
+docs/参数与调参.md        参数速查、OCR 后端选型、按信息去重的实测
 plugin/                  DSH 插件（薄适配器，只调 CLI）
 ```
 
