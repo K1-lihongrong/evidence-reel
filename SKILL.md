@@ -42,8 +42,14 @@ python "<技能目录>/scripts/reel.py" strip "<视频路径>" --from 14 --to 20
 
 ## 想按关键词找画面时
 
+先看片子有没有字幕轨 —— **有就不必 OCR**，字幕比 OCR 准：
+
 ~~~bash
-# 跑的时候挂上 OCR（给了它才会写屏幕文字，并可按文本去重）
+# 默认 --subs auto：内嵌文本字幕轨自动读；有 SRT 就显式给（时间轴对得上时最准）
+python "<技能目录>/scripts/reel.py" keyframes "<视频路径>" -o "<输出目录>" \
+  --subs srt:字幕.srt --dedupe-text
+
+# 只有硬压在画面上的字幕，才需要挂 OCR
 python "<技能目录>/scripts/reel.py" keyframes "<视频路径>" -o "<输出目录>" \
   --ocr-cmd "<OCR 命令>" --dedupe-text
 
@@ -51,7 +57,8 @@ python "<技能目录>/scripts/reel.py" keyframes "<视频路径>" -o "<输出�
 python "<技能目录>/scripts/reel.py" find "<输出目录>" 关键词
 ~~~
 
-OCR 文本只用于定位与判重：**引用文字前仍要回原帧核对**，OCR 会认错小字。
+文本只用于定位与判重：**引用文字前仍要回原帧核对**。OCR 会认错小字；
+标了 `text_degraded` 的帧更不可信，必须回原帧。
 
 ## 四条纪律
 
