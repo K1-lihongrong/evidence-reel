@@ -16,12 +16,16 @@
 
 ## 安装：交给 agent 就行
 
-把这句话丢给你的 agent：
+把下面这段**整个**复制给它 —— 链接是完整的，不需要你再补上下文：
 
-> 按 `docs/新机器安装.md` 装 evidence-reel，装完跑 `python scripts/reel.py ocr-check`，
-> 告诉我哪个 OCR 后端可用、多少秒一帧。
+> 仓库：https://github.com/K1-lihongrong/evidence-reel
+> 安装步骤：https://github.com/K1-lihongrong/evidence-reel/blob/main/docs/新机器安装.md
+>
+> 按该文档把 evidence-reel 装好，然后 cd 进仓库跑 `python scripts/reel.py ocr-check`，
+> 告诉我：哪个 OCR 后端可用、多少秒一帧、它建议的完整 `--ocr-cmd` 命令。
+> **装 OCR 之前先问我** —— 那会往我的环境里加 200MB 以上，不要自己决定。
 
-那份文档里有：前提检查、三条安装命令、OCR 三选一（含体积与准确度代价）、skill 装法、
+那份文档里有：前提检查、**给 agent 的 8 步执行清单**、OCR 三选一（含体积与准确度代价）、skill 装法、
 验收线（长边 ≤1600 / 格宽 ≥320 / 帧数 ≈ 时长÷2.5）、以及**六个我亲自踩过的故障**。
 环境配置是 agent 的活，README 不再复述。
 
@@ -51,7 +55,7 @@ python scripts\reel.py ocr-check
 ```
 
 它现场生成测试图、把可用后端逐个跑一遍、报真实耗时；**缺的只报价不自动装**。
-后端怎么选、实测数据、`--dedupe-text` 的去重规则，都在 `docs/参数与调参.md`。
+后端怎么选、实测数据、`--dedupe-text` 的去重规则，都在 [docs/参数与调参.md](docs/参数与调参.md)。
 
 加上文字之后这样用：
 
@@ -172,7 +176,7 @@ python scripts\reel.py keyframes "长.mp4" -o "帧证/长_4分" --range 240:300 
 - **不做语音转写。** 要读字幕/旁白就 `grab`/`strip` 出画面自己看，或另接 ASR。
 - **像素级去重默认关。** 四种相似度（像素/SSIM/边缘/直方图）与变化面积在同镜头/跨镜头两类上
   分布全部重叠，阈值 0.10 只省 1 帧还伤召回。按信息去重靠的是文本指纹，不是像素 ——
-  实测数据见 `docs/参数与调参.md`。
+  实测数据见 [docs/参数与调参.md](docs/参数与调参.md)。
 
 ---
 
