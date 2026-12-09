@@ -1,0 +1,83 @@
+name: CI
+
+# 这个仓库的核心承诺只有两条：代码能跑、产物合格线不被破。
+# CI 就守这两条。它在 ubuntu 上跑 —— 主流程本应跨平台，这是一次真实验证；
+# Windows 专属的 scripts/ocr_windows.ps1 不在 CI 范围内（GitHub 的 Windows runner
+# 不自带 ffmpeg，为一个平台再加一整套安装不划算，本地手动跑 ocr-check 即可）。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖与 ffmpeg
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pillow
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+
+      - name: 语法检查
+        run: python -m py_compile scripts/*.py tests/*.py
+
+      - name: 插件适配器冒烟（含 .ps1 BOM 断言）
+        run: node --version && node tests/adapter-smoke.mjs
+
+      - name: 出图冒烟（彩条样片 + 中文样片）
+        run: |
+          python scripts/reel.py probe tests/sample/sample.mp4
+          python scripts/reel.py keyframes tests/sample/sample.mp4 -o /tmp/out_plain
+          python scripts/reel.py keyframes tests/sample/sample_zh.mp4 -o /tmp/out_zh
+          test -f /tmp/out_plain/overview_01.jpg
+          test -f /tmp/out_zh/overview_01.jpg
+          test -f /tmp/out_zh/keyframes.json
+
+      - name: 验收线（长边 ≤1600、每格宽 ≥320）
+        run: |
+          python - <<'PY'
+          import json
+          for tag in ("out_plain", "out_zh"):
+              d = json.load(open("/tmp/%s/keyframes.json" % tag, encoding="utf-8"))
+              lay = d["layout"]
+              long_edge = max(lay["sheet_w"], lay["sheet_h"])
+              assert long_edge <= 1600, (tag, long_edge)
+              assert lay["cell_w"] >= 320, (tag, lay["cell_w"])
+              print("%s: 格宽 %d，长边 %d，%d 帧 / %d 张"
+                    % (tag, lay["cell_w"], long_edge, len(d["keyframes"]), len(d["sheets"])))
+          PY
+
+      - name: ocr-check 在无 OCR 的机器上必须优雅退出（不崩）
+        run: |
+          set +e
+          python scripts/reel.py ocr-check
+          code=$?
+          set -e
+          echo "ocr-check 退出码 = $code"
+          if [ "$code" -gt 1 ]; then
+            echo "::error::ocr-check 异常退出（>1 说明崩了，不是「没有后端」）"
+            exit 1
+          fi
+
+      - name: 中文 OCR 文本不乱码（有后端时才验）
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          # CI 上没有 OCR 后端，这一步只验证「没有后端也能出干净 JSON」；
+          # 有后端时（本机）由 docs/新机器安装.md 的中文样片流程验。
+          p = "/tmp/out_zh/keyframes.json"
+          raw = open(p, "rb").read()
+          assert b"\xef\xbf\xbd" not in raw, "keyframes.json 出现 U+FFFD 替换字符"
+          json.loads(raw.decode("utf-8"))
+          print("JSON 是合法 UTF-8 且无替换字符")
+          PY
