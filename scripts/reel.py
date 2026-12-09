@@ -216,7 +216,8 @@ def cmd_keyframes(a) -> int:
             "text_deduped": text_dropped,
             "ocr_error": ocr_note,
             "sampled_frames": int(arr.shape[0]),
-            "escalated": sel.escalated,
+            "escalated": sel.escalated,      # 过渡字段，改读 limits
+            "limits": sel.limits,
             "degenerate": bool(sel.degenerate),
         },
         "layout": layout,
@@ -248,6 +249,13 @@ def cmd_keyframes(a) -> int:
         print("阈值 %.4f（median %.4f），变化 %d 处"
               % (doc["detect"]["threshold"], doc["detect"]["median_diff"],
                  doc["detect"]["changed_count"]))
+        for lim in doc["detect"]["limits"]:
+            if lim["reason"] == "max_frames":
+                print("注意：按上限裁剪 想要 %d 帧、保留 %d 帧（%s）"
+                      % (lim["wanted"], lim["kept"], lim["fix"]))
+            elif lim["reason"] == "min_gap":
+                print("注意：%d 处间隔超过 %.1fs 但补不进帧（%s）"
+                      % (lim["gaps"], lim["max_gap"], lim["fix"]))
     return 0
 
 

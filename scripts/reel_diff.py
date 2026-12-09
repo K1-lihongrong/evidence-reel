@@ -64,6 +64,7 @@ class Selection:
     deduped: int = 0
     escalated: bool = False
     degenerate: bool = False
+    limits: list[dict] = field(default_factory=list)
 
 
 def block_ratio(diff: np.ndarray) -> np.ndarray:
@@ -153,11 +154,18 @@ def _dedupe(picks: list[int], fps: float, min_gap: float) -> list[int]:
 
 
 def _fill(picks: list[int], score: np.ndarray, fps: float, n: int,
-          max_gap: float, min_gap: float, center: float) -> tuple[list[int], int]:
-    """相邻帧间隔超过 max_gap 就在这段中段补一帧；返回 (picks, 补了几帧)。"""
+          max_gap: float, min_gap: float,
+          center: float) -> tuple[list[int], int, int]:
+    """相邻帧间隔超过 max_gap 就在这段中段补一帧。
+
+    返回 (picks, 补了几帧, 有几个空洞补不进去)。
+    第三个数字是诚实的：补不进去通常是因为候选帧离两端不足 min_gap。
+    空洞留在那儿就是覆盖缺口，不能装作补过了。
+    """
     out = list(picks)
     mg = max_gap * fps
     added = 0
+    blocked = 0
     i = 0
     while i < len(out) - 1:
         a, b = out[i], out[i + 1]
@@ -173,6 +181,7 @@ def _fill(picks: list[int], score: np.ndarray, fps: float, n: int,
                 out.insert(i + 1, k)
                 added += 1
                 continue
+            blocked += 1
         i += 1
     if not out or out[0] > mg:
         out.insert(0, 0)
@@ -180,7 +189,34 @@ def _fill(picks: list[int], score: np.ndarray, fps: float, n: int,
     if n - 1 - out[-1] > mg:
         out.append(n - 1)
         added += 1
-    return sorted(set(out)), added
+    return sorted(set(out)), added, blocked
+
+
+def limit_reasons(*, wanted: int, kept: int, max_frames: int,
+                  unpatched_gaps: int = 0,
+                  max_gap: float = 0.0) -> list[dict]:
+    """把「被裁了」说清楚：哪一条限制、想要多少、留下多少、下一步该动什么。
+
+    只是布尔量的话，调用方不知道该调 --max-frames 还是换 --range —— 实测 627 秒
+    口播片出 292 个变化点被裁到 96 帧，旧版只给一个 escalated:true，等于没说。
+    """
+    out: list[dict] = []
+    if wanted > kept:
+        out.append({
+            "reason": "max_frames",
+            "wanted": int(wanted),
+            "kept": int(kept),
+            "limit": int(max_frames),
+            "fix": "用 --range A:B 分段加密，或调大 --max-frames",
+        })
+    if unpatched_gaps:
+        out.append({
+            "reason": "min_gap",
+            "gaps": int(unpatched_gaps),
+            "max_gap": float(max_gap),
+            "fix": "这些间隔因 --min-gap 补不进帧；在意覆盖率就调小 --min-gap",
+        })
+    return out
 
 
 def _trim_even(picks: list[int], k: int) -> list[int]:
@@ -210,12 +246,15 @@ def select(res: DiffResult, fps: float, duration: float,
     else:
         dropped = 0
     # 补帧放在去重之后：去重可能把某个镜头唯一的帧删掉，靠 max_gap 再补回来。
-    picks, added = _fill(picks, res.score, fps, n, max_gap, min_gap, center)
+    picks, added, unpatched = _fill(picks, res.score, fps, n, max_gap, min_gap, center)
 
-    escalated = False
-    if len(picks) > max_frames:
+    wanted = len(picks)
+    if wanted > max_frames:
         picks = _trim_even(picks, max_frames)
-        escalated = True
+    limits = limit_reasons(wanted=wanted, kept=len(picks), max_frames=max_frames,
+                           unpatched_gaps=unpatched, max_gap=max_gap)
+    # 过渡字段：v1.2 移除，调用方应改读 limits
+    escalated = any(l["reason"] == "max_frames" for l in limits)
 
     safe = [min(p, len(res.score) - 1) for p in picks]
     return Selection(
@@ -231,4 +270,5 @@ def select(res: DiffResult, fps: float, duration: float,
         deduped=int(dropped),
         escalated=escalated,
         degenerate=len(picks) == 0,
+        limits=limits,
     )
