@@ -74,6 +74,12 @@ def run_one(video, outdir, extra):
 
 
 def main(argv=None):
+    # 与 reel.py 保持一致：Windows 控制台默认 GBK，中文输出会变乱码/抛 UnicodeEncodeError
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="帧证回归：批量跑并量召回/帧数/耗时")
     ap.add_argument("--dir", required=True, help="视频目录")
     ap.add_argument("--glob", default="*.mp4")
