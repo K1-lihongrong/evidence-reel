@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 import numpy as np
@@ -80,6 +80,8 @@ class MediaInfo:
     subtitle_streams: int
     bit_rate: int
     size: int
+    # 每条字幕轨：{index, codec, lang, title, default}
+    subtitle_tracks: list = field(default_factory=list)
 
 
 def probe(path: str) -> MediaInfo:
@@ -126,6 +128,16 @@ def probe(path: str) -> MediaInfo:
         subtitle_streams=len(subs),
         bit_rate=int(fmt.get("bit_rate") or 0),
         size=int(fmt.get("size") or 0),
+        subtitle_tracks=[
+            {
+                "index": int(s.get("index", i)),
+                "codec": (s.get("codec_name") or "").lower(),
+                "lang": ((s.get("tags") or {}).get("language") or "").lower(),
+                "title": (s.get("tags") or {}).get("title") or "",
+                "default": bool((s.get("disposition") or {}).get("default")),
+            }
+            for i, s in enumerate(subs)
+        ],
     )
 
 

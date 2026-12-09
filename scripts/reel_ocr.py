@@ -89,6 +89,11 @@ def _xy(box) -> tuple[float, float]:
         return 0.0, 0.0
 
 
+def text_fingerprint(text: str) -> str:
+    """给一段现成文本（字幕）算指纹 —— 与 OCR 文本用同一套归一化，才能互相判重。"""
+    return _norm(text)
+
+
 def fingerprint(blocks: list[dict], min_score: float = 0.5) -> str:
     """文本指纹：按阅读顺序（先上后下、同高先左后右）拼起来，去掉空白。
 

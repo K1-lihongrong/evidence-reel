@@ -30,6 +30,7 @@ import reel_decode as dec          # noqa: E402
 import reel_diff as dif            # noqa: E402
 import reel_layout as lay          # noqa: E402
 import reel_ocr as ocr             # noqa: E402
+import reel_subs as subs           # noqa: E402
 
 SCHEMA = "evidence-reel/1"
 
@@ -105,20 +106,65 @@ def cmd_keyframes(a) -> int:
         keyframes.append({"index": n, "t": t, "score": round(float(score), 6),
                           "frame": rel, "_idx": int(idx)})
 
+    # 3.4) 字幕优先：有现成文本就不必把像素猜成字
+    subs_meta = None
+    subs_note = None
+    cues = None
+    if a.subs != "off" and keyframes:
+        try:
+            if a.subs.startswith("srt:"):
+                srt_path = a.subs[4:]
+                if not os.path.isfile(srt_path):
+                    print("错误：--subs 指定的文件不存在：%s" % srt_path, file=sys.stderr)
+                    return 2
+                cues = subs.load_srt_file(srt_path)
+                subs_meta = {"source": "srt", "file": srt_path, "cues": len(cues)}
+            elif info.subtitle_tracks:
+                stream = subs.pick_text_stream(info.subtitle_tracks)
+                if stream is None:
+                    # 位图轨（PGS/VobSub）解出来不是文本，绝不冒充
+                    subs_meta = {"source": "bitmap", "kind": "bitmap",
+                                 "coverage": 0.0, "fell_back": True}
+                else:
+                    cues = subs.extract_embedded(a.video, stream["index"], dec)
+                    subs_meta = {"source": "embedded", "stream": stream["index"],
+                                 "codec": stream["codec"], "cues": len(cues)}
+            if cues:
+                cover = subs.coverage(cues, [kf["t"] for kf in keyframes])
+                subs_meta["coverage"] = round(cover, 3)
+                if cover < 0.2 and not a.subs.startswith("srt:"):
+                    subs_meta["fell_back"] = True
+                    print("字幕只覆盖 %.0f%% 的关键帧，回落 OCR" % (cover * 100),
+                          file=sys.stderr)
+                    cues = None
+                else:
+                    for kf in keyframes:
+                        got = subs.text_at(cues, kf["t"])
+                        if got:
+                            kf["text"] = got
+                            kf["text_source"] = subs_meta["source"]
+                            kf["_fp"] = ocr.text_fingerprint(got)
+        except (dec.DecodeError, OSError) as exc:
+            subs_note = str(exc)
+            print("字幕读取失败（继续）：%s" % exc, file=sys.stderr)
+
     # 3.5) 可选：OCR 出屏幕文字（进 JSON，不印在图上）
+    # 已经有字幕文本的帧不再送 OCR —— 省时间，也避免同一段话出现两个版本
     ocr_note = None
-    if a.ocr_cmd:
+    pending = [kf for kf in keyframes if "text_source" not in kf]
+    if a.ocr_cmd and pending:
         try:
             blocks = ocr.run_batch(
                 ocr.parse_cmd(a.ocr_cmd),
-                [os.path.join(outdir, kf["frame"]) for kf in keyframes])
+                [os.path.join(outdir, kf["frame"]) for kf in pending])
             if os.environ.get("REEL_DEBUG"):
                 print("[debug] blocks=%d sample=%r want=%r"
                       % (len(blocks), next(iter(blocks), None),
                          os.path.join(outdir, keyframes[0]["frame"])), file=sys.stderr)
-            for kf in keyframes:
+            for kf in pending:
                 b = blocks.get(os.path.join(outdir, kf["frame"]), [])
                 kf["text"] = ocr.text_of(b, a.ocr_min_score)
+                kf["text_source"] = "ocr"
                 kf["_fp"] = ocr.fingerprint(b, a.ocr_min_score)
                 conf = ocr.confidence(b, a.ocr_min_score)
                 kf["text_confidence"] = round(conf["mean"], 3) if conf["n"] else None
@@ -131,7 +177,7 @@ def cmd_keyframes(a) -> int:
 
     # 3.6) 可选：按文本指纹去重 —— 同一张卡、动作再大，文字不变就该丢
     text_dropped = 0
-    if a.ocr_cmd and a.dedupe_text and any(kf.get("_fp") for kf in keyframes):
+    if a.dedupe_text and any(kf.get("_fp") for kf in keyframes):
         kept = []
         for kf in keyframes:
             if kept:
@@ -205,7 +251,8 @@ def cmd_keyframes(a) -> int:
             "max_gap": a.max_gap,
             "max_frames": max_frames,
             "dedupe_area": a.dedupe_area,
-            "dedupe_text": bool(a.ocr_cmd) and bool(a.dedupe_text),
+            "dedupe_text": bool(a.dedupe_text),
+            "subs": a.subs,
             "ocr": bool(a.ocr_cmd),
             "ocr_min_score": a.ocr_min_score,
             "ocr_degrade_below": a.ocr_degrade_below,
@@ -223,6 +270,8 @@ def cmd_keyframes(a) -> int:
             "deduped": sel.deduped,
             "text_deduped": text_dropped,
             "ocr_error": ocr_note,
+            "subs": subs_meta,
+            "subs_error": subs_note,
             "sampled_frames": int(arr.shape[0]),
             "escalated": sel.escalated,      # 过渡字段，改读 limits
             "limits": sel.limits,
@@ -484,6 +533,8 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--min-cell-width", type=int, default=320, dest="min_cell_width")
     k.add_argument("--range", default=None, dest="t_range",
                    help="只处理 A:B 这一段（秒）。长视频先粗档看结构，再对可疑区间局部加密")
+    k.add_argument("--subs", default="auto", dest="subs",
+                   help="字幕来源：auto（默认，内嵌文本轨优先）/ off / srt:路径")
     k.add_argument("--ocr-cmd", default=None, dest="ocr_cmd",
                    help="OCR 命令：接收 N 个图片路径，每图输出一行 JSON。"
                         "形如 \"[\\\"python.exe\\\",\\\"ocr_rapidocr.py\\\"]\" 或一行命令。"
