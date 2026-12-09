@@ -1,0 +1,6 @@
+# 统一换行，避免 Windows 上每次提交都报 LF->CRLF 警告
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
