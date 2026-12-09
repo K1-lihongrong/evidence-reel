@@ -67,9 +67,15 @@ def cmd_keyframes(a) -> int:
     # 2) 双路差分 + 自适应阈值 + 等动画停稳
     res = dif.measure(arr, sensitivity=a.sensitivity, lo=a.thr_lo, hi=a.thr_hi,
                       lo_block=a.thr_block_lo, hi_block=a.thr_block_hi)
+    # 关键帧上限：默认随时长走。固定 32 是给 60 秒片子调的，156 秒的快剪 MV
+    # 实测 52 个事件全被裁掉，靠显式 --max-frames 才能救 —— 那不该让用户去猜。
+    if a.max_frames and a.max_frames > 0:
+        max_frames = a.max_frames
+    else:
+        max_frames = max(28, min(96, int(round(info.duration / 2.2))))
     sel = dif.select(res, sfps, info.duration, settle=a.settle,
                      min_gap=a.min_gap, max_gap=a.max_gap,
-                     max_frames=a.max_frames, frames=arr,
+                     max_frames=max_frames, frames=arr,
                      dedupe_area=a.dedupe_area)
 
     # 3) 每个选中点取原帧
@@ -169,7 +175,7 @@ def cmd_keyframes(a) -> int:
             "settle": a.settle,
             "min_gap": a.min_gap,
             "max_gap": a.max_gap,
-            "max_frames": a.max_frames,
+            "max_frames": max_frames,
             "dedupe_area": a.dedupe_area,
             "dedupe_text": bool(a.ocr_cmd) and bool(a.dedupe_text),
             "ocr": bool(a.ocr_cmd),
@@ -301,7 +307,9 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--min-gap", type=float, default=0.5, dest="min_gap")
     k.add_argument("--max-gap", type=float, default=4.0, dest="max_gap",
                    help="相邻关键帧最大间隔（秒），超过就在中段补帧，保证不漏镜头")
-    k.add_argument("--max-frames", type=int, default=32, dest="max_frames")
+    k.add_argument("--max-frames", type=int, default=0, dest="max_frames",
+                   help="关键帧上限，0=按时长自动（约 2.5 秒一帧，夹在 24~80）。"
+                        "默认固定值会漏长视频的镜头")
     k.add_argument("--dedupe-area", type=float, default=0.0, dest="dedupe_area",
                    help="变化铺开面积低于此比例就并入上一帧，0=关闭（默认）。"
                         "实测收益有限且可能伤召回，理由见 docs/参数与调参.md")
