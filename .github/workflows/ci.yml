@@ -38,6 +38,9 @@ jobs:
       - name: 语法检查
         run: python -m py_compile scripts/*.py tests/*.py
 
+      - name: 单测（纯函数：裁剪原因 / 去重判定 / 字幕解析）
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
       - name: 插件适配器冒烟（含 .ps1 BOM 断言）
         run: node --version && node tests/adapter-smoke.mjs
 
@@ -63,6 +66,37 @@ jobs:
               print("%s: 格宽 %d，长边 %d，%d 帧 / %d 张"
                     % (tag, lay["cell_w"], long_edge, len(d["keyframes"]), len(d["sheets"])))
           PY
+
+      - name: 字幕优先（外挂 SRT 与内嵌 mov_text 两条路）
+        run: |
+          set -e
+          # 1) 外挂 SRT
+          python scripts/reel.py keyframes tests/sample/sample_zh.mp4             -o /tmp/sub_srt --subs srt:tests/sample/sample_zh.srt --dedupe-text --json > /tmp/sub_srt.json
+          # 2) 内嵌文本轨：现场把 SRT 塞进 mp4，不引入新的二进制样片
+          ffmpeg -y -v error -i tests/sample/sample_zh.mp4 -i tests/sample/sample_zh.srt             -map 0:v -map 1:0 -c:v copy -c:s mov_text /tmp/emb.mp4
+          python scripts/reel.py keyframes /tmp/emb.mp4 -o /tmp/sub_emb --json > /tmp/sub_emb.json
+          python - <<'PY'
+          import json
+          srt = json.load(open("/tmp/sub_srt/keyframes.json", encoding="utf-8"))
+          emb = json.load(open("/tmp/sub_emb/keyframes.json", encoding="utf-8"))
+          assert srt["detect"]["subs"]["source"] == "srt", srt["detect"]["subs"]
+          assert srt["detect"]["subs"]["coverage"] >= 0.9, srt["detect"]["subs"]
+          assert all(k.get("text_source") == "srt" for k in srt["keyframes"]), srt["keyframes"]
+          assert emb["detect"]["subs"]["source"] == "embedded", emb["detect"]["subs"]
+          assert emb["detect"]["subs"]["codec"] == "mov_text", emb["detect"]["subs"]
+          assert all(k.get("text_source") == "embedded" for k in emb["keyframes"]), emb["keyframes"]
+          print("字幕两条路都通过：srt 覆盖 %.0f%%，内嵌 %s" %
+                (srt["detect"]["subs"]["coverage"] * 100, emb["detect"]["subs"]["codec"]))
+          PY
+
+      - name: 字幕文件缺失必须非零退出（不静默回落）
+        run: |
+          set +e
+          python scripts/reel.py keyframes tests/sample/sample_zh.mp4 -o /tmp/bad --subs srt:/nope/missing.srt
+          code=$?
+          set -e
+          echo "exit=$code"
+          [ "$code" -eq 2 ] || { echo "::error::显式 srt 打不开应退出 2"; exit 1; }
 
       - name: ocr-check 在无 OCR 的机器上必须优雅退出（不崩）
         run: |

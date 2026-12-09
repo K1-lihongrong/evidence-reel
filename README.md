@@ -78,6 +78,28 @@ python scripts\reel.py find "帧证/视频名" 透支
 └── keyframes.json             ← 全部元数据
 ```
 
+### 有字幕轨就别猜像素
+
+内嵌文本字幕轨、外挂 SRT 是**精确到毫秒的现成文本**，比 OCR 又准又快。装配好之后 `--subs auto`（默认）会自动用它：
+
+```powershell
+# 什么都不用加：有内嵌字幕轨就自动读，没有才走 OCR
+python scripts\reel.py keyframes "课程.mp4" -o "帧证/课程" --dedupe-text
+
+# 外挂字幕（时间轴对得上时最准）
+python scripts\reel.py keyframes "课程.mp4" -o "帧证/课程" --subs srt:课程.srt --dedupe-text
+```
+
+优先级是：`--subs srt:路径` > 内嵌文本轨 > OCR。已经有字幕文本的帧**不再送 OCR**。
+
+两条边界写死在这儿：
+
+- **位图字幕轨（PGS / VobSub）不冒充文本。** 它是图片帧，解出来也得 OCR；`detect.subs` 里标 `kind: bitmap` 并回落 OCR。
+- **显式指定的 SRT 打不开就报错退出（exit 2）**，不静默回落 —— 你点名要的东西不能装作没给。
+
+字幕只覆盖不到 20% 的关键帧时（常见于外挂字幕时间轴偏移），会自动回落 OCR，并在 `detect.subs.fell_back` 里记一笔。
+
+
 ---
 
 ## 三条 60s 竖屏片实测
@@ -174,6 +196,10 @@ python scripts\reel.py keyframes "长.mp4" -o "帧证/长_4分" --range 240:300 
   「吃图片路径、吐 JSON」的命令即可（自带 `scripts/ocr_rapidocr.py` 适配 RapidOCR）。
   不给它就跟纯像素模式一样，只是没有文字与检索能力。
 - **不做语音转写。** 要读字幕/旁白就 `grab`/`strip` 出画面自己看，或另接 ASR。
+  注意这不等于读不到字幕：**内嵌字幕轨与 SRT 会读**（文本轨），只有硬压在画面上的字幕才靠 OCR。
+- **位图字幕轨（PGS / VobSub）不当文本。** 它是图片帧，只能回落 OCR；`detect.subs.kind` 会写 `bitmap`。
+- **外挂 SRT 的时间轴偏了就会错位。** 覆盖率低于 20% 时自动回落 OCR，但更干脆的做法是 `--subs off`。
+- **超上限被裁时会说清楚。** `detect.limits` 给 {reason, wanted, kept, fix}；627 秒口播片实测 292 个变化点被裁到 96 帧。
 - **像素级去重默认关。** 四种相似度（像素/SSIM/边缘/直方图）与变化面积在同镜头/跨镜头两类上
   分布全部重叠，阈值 0.10 只省 1 帧还伤召回。按信息去重靠的是文本指纹，不是像素 ——
   实测数据见 [docs/参数与调参.md](docs/参数与调参.md)。
@@ -187,6 +213,7 @@ scripts/reel.py          CLI 入口
 scripts/reel_decode.py   ffprobe 探测 / 低分辨率抽样 / 原帧取证 / 条带
 scripts/reel_diff.py     双路差分 + 自适应阈值 + 事件选帧 + 间隔补帧
 scripts/reel_layout.py   按画幅求解每张几格 + 总览图合成
+scripts/reel_subs.py     字幕优先：内嵌文本轨与外挂 SRT
 scripts/regress.py       批量回归：召回率 / 帧数 / 排版 / 耗时
 tests/ground-truth.json  三条片子的分镜切点
 docs/新机器安装.md        一页式安装 + 给 agent 的执行清单
