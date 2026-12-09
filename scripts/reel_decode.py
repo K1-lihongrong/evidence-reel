@@ -135,7 +135,8 @@ def _scale_h(width: int, src_w: int, src_h: int) -> int:
     return max(2, h)
 
 
-def sample_small(path: str, fps: float, width: int) -> tuple[np.ndarray, float]:
+def sample_small(path: str, fps: float, width: int,
+                 start: float = 0.0, duration: float | None = None) -> tuple[np.ndarray, float]:
     """按 fps 抽帧并缩到 width 宽，返回 (n,h,w,3) uint8 与抽样 fps。
 
     输出高度由源宽高比直接算出（见 _scale_h），不再从字节数反推。
@@ -143,9 +144,15 @@ def sample_small(path: str, fps: float, width: int) -> tuple[np.ndarray, float]:
     info = probe(path)
     out_h = _scale_h(width, info.width, info.height)
     vf = "fps=%s,scale=%d:%d:flags=area" % (_num(fps), width, out_h)
-    raw = _run([ffmpeg(), "-v", "error", "-nostdin", "-i", path,
-                "-an", "-sn", "-dn", "-vf", vf, "-pix_fmt", "rgb24",
-                "-f", "rawvideo", "-"])
+    cmd = [ffmpeg(), "-v", "error", "-nostdin"]
+    if start and start > 0:
+        cmd += ["-ss", "%.3f" % start]
+    cmd += ["-i", path]
+    if duration and duration > 0:
+        cmd += ["-t", "%.3f" % duration]
+    cmd += ["-an", "-sn", "-dn", "-vf", vf, "-pix_fmt", "rgb24",
+            "-f", "rawvideo", "-"]
+    raw = _run(cmd)
     return _to_array(raw, width, out_h), fps
 
 

@@ -53,16 +53,33 @@ def cmd_probe(a) -> int:
     return 0
 
 
+def _parse_range(spec, total):
+    """--range 55:120 → (55.0, 120.0)；只给一端时另一端取片头/片尾。"""
+    if not spec:
+        return 0.0, float(total)
+    parts = spec.replace("s", "").split(":")
+    if len(parts) != 2:
+        raise SystemExit("--range 需要 A:B（秒），例如 55:120")
+    lo = float(parts[0]) if parts[0].strip() else 0.0
+    hi = float(parts[1]) if parts[1].strip() else float(total)
+    lo = max(0.0, min(lo, total))
+    hi = max(lo + 0.1, min(hi, total))
+    return lo, hi
+
+
 def cmd_keyframes(a) -> int:
     from PIL import Image
 
     info = dec.probe(a.video)
+    t0, t1 = _parse_range(getattr(a, "t_range", None), info.duration)
+    span = max(0.1, t1 - t0)
     outdir = os.path.abspath(a.out)
     frames_dir = os.path.join(outdir, "frames")
     os.makedirs(frames_dir, exist_ok=True)
 
-    # 1) 低分辨率抽样：diff 的代价与源分辨率无关
-    arr, sfps = dec.sample_small(a.video, a.sample_fps, a.sample_width)
+    # 1) 低分辨率抽样：diff 的代价与源分辨率无关（--range 时只截区间，长视频局部加密靠它）
+    arr, sfps = dec.sample_small(a.video, a.sample_fps, a.sample_width,
+                                 start=t0, duration=(t1 - t0) if a.t_range else None)
 
     # 2) 双路差分 + 自适应阈值 + 等动画停稳
     res = dif.measure(arr, sensitivity=a.sensitivity, lo=a.thr_lo, hi=a.thr_hi,
@@ -72,8 +89,8 @@ def cmd_keyframes(a) -> int:
     if a.max_frames and a.max_frames > 0:
         max_frames = a.max_frames
     else:
-        max_frames = max(28, min(96, int(round(info.duration / 2.2))))
-    sel = dif.select(res, sfps, info.duration, settle=a.settle,
+        max_frames = max(28, min(96, int(round(span / 2.2))))
+    sel = dif.select(res, sfps, span, settle=a.settle,
                      min_gap=a.min_gap, max_gap=a.max_gap,
                      max_frames=max_frames, frames=arr,
                      dedupe_area=a.dedupe_area)
@@ -81,7 +98,7 @@ def cmd_keyframes(a) -> int:
     # 3) 每个选中点取原帧
     keyframes = []
     for n, (idx, score) in enumerate(zip(sel.indices, sel.scores), start=1):
-        t = round(min(info.duration, idx / sfps), 3)
+        t = round(min(info.duration, t0 + idx / sfps), 3)
         name = "kf_%03d_%06.3fs.jpg" % (n, t)
         rel = "frames/" + name
         dec.grab(a.video, t, os.path.join(outdir, rel), quality=2)
@@ -112,11 +129,14 @@ def cmd_keyframes(a) -> int:
     if a.ocr_cmd and a.dedupe_text and any(kf.get("_fp") for kf in keyframes):
         kept = []
         for kf in keyframes:
-            if kept and kf.get("_fp"):
+            if kept:
                 prev = kept[-1]
-                # 文本相同 + 画面变化面积不大 -> 认为信息没变
-                if kf["_fp"] == prev.get("_fp") and \
-                        dif.area_ratio(arr[prev["_idx"]], arr[kf["_idx"]]) < 0.5:
+                ratio = dif.area_ratio(arr[prev["_idx"]], arr[kf["_idx"]])
+                same_text = bool(kf.get("_fp")) and kf.get("_fp") == prev.get("_fp")
+                both_blank = not kf.get("_fp") and not prev.get("_fp")
+                # 有字：文字相同 + 画面变化不大 -> 同一张卡
+                # 无字：口播/空镜里没字的帧彼此差别只有人动，给更严的面积闸
+                if (same_text and ratio < 0.5) or (both_blank and ratio < 0.25):
                     text_dropped += 1
                     continue
             kept.append(kf)
@@ -165,6 +185,7 @@ def cmd_keyframes(a) -> int:
         "schema": SCHEMA,
         "video": dataclasses.asdict(info),
         "params": {
+            "range": [round(t0, 3), round(t1, 3)],
             "sample_fps": a.sample_fps,
             "sample_width": a.sample_width,
             "sensitivity": a.sensitivity,
@@ -444,6 +465,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "实测收益有限且可能伤召回，理由见 docs/参数与调参.md")
     k.add_argument("--long-edge", type=int, default=1600, dest="long_edge")
     k.add_argument("--min-cell-width", type=int, default=320, dest="min_cell_width")
+    k.add_argument("--range", default=None, dest="t_range",
+                   help="只处理 A:B 这一段（秒）。长视频先粗档看结构，再对可疑区间局部加密")
     k.add_argument("--ocr-cmd", default=None, dest="ocr_cmd",
                    help="OCR 命令：接收 N 个图片路径，每图输出一行 JSON。"
                         "形如 \"[\\\"python.exe\\\",\\\"ocr_rapidocr.py\\\"]\" 或一行命令。"
