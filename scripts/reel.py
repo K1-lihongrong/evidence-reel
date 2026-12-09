@@ -230,6 +230,135 @@ def cmd_keyframes(a) -> int:
     return 0
 
 
+def cmd_ocr_check(a) -> int:
+    """OCR 自检：按顺序探测可用后端、实测速度；缺的只报价，绝不自动安装。
+
+    为什么只报价不装：装一个 OCR 后端要往用户环境塞 200MB 以上，还可能改坏
+    他们已有的依赖。探到「没有」时给出准确命令与体积，让用户自己点头。
+    """
+    import shutil
+    import tempfile
+    import time
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    # 自检图现场生成，不依赖仓库素材
+    tmpdir = tempfile.mkdtemp(prefix="reel_ocr_")
+    probe_img = os.path.join(tmpdir, "selftest.png")
+    img = Image.new("RGB", (720, 180), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=54)
+    except TypeError:
+        font = ImageFont.load_default()
+    draw.text((28, 46), "FRAME OCR SELF TEST 1234", fill=(0, 0, 0), font=font)
+    img.save(probe_img)
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = []
+
+    if a.ocr_cmd:
+        candidates.append(("--ocr-cmd 显式指定", ocr.parse_cmd(a.ocr_cmd)))
+
+    # PATH 上的 rapidocr 是裸 CLI，输出不是我们的 JSON 契约 —— 不可直接用。
+    # 但它和同 venv 的 python.exe 在同一层 Scripts/ 下，可以据此找到能用适配器的解释器。
+    rapidocr_exe = shutil.which("rapidocr")
+    venv_python = None
+    if rapidocr_exe:
+        # 同目录有 python.exe（venv 的 Scripts/ 情况）
+        cand = os.path.join(os.path.dirname(rapidocr_exe), "python.exe")
+        if os.path.isfile(cand):
+            venv_python = cand
+        elif rapidocr_exe.lower().endswith((".cmd", ".bat")):
+            # 共享 bin/ 下的 wrapper：解释器路径写在 .cmd 里，读出来即可
+            try:
+                with open(rapidocr_exe, encoding="utf-8", errors="replace") as fh:
+                    body = fh.read()
+                import re
+                m = re.search(r"([A-Za-z]:[^\n\"]*\.exe)", body)
+                if m:
+                    exe_in_wrapper = m.group(1)
+                    # wrapper 一般直接调 venv 里的某个 exe；同目录的 python.exe 就是解释器
+                    cand2 = (exe_in_wrapper if exe_in_wrapper.lower().endswith("python.exe")
+                             else os.path.join(os.path.dirname(exe_in_wrapper), "python.exe"))
+                    if os.path.isfile(cand2):
+                        venv_python = cand2
+            except OSError:
+                pass
+        if venv_python:
+            candidates.append(("RapidOCR（由 PATH 的 rapidocr 反推）",
+                               [venv_python, os.path.join(script_dir, "ocr_rapidocr.py")]))
+    tesseract = shutil.which("tesseract")
+    if tesseract:
+        candidates.append(("Tesseract（PATH）", [tesseract]))
+
+    # 隔离环境里的 RapidOCR：用环境变量点名，避免把某台机器的路径写进代码
+    for venv in [p for p in (os.environ.get("VV_OCR_PYTHONS") or "").split(os.pathsep) if p]:
+        if os.path.isfile(venv):
+            candidates.append(("RapidOCR venv（VV_OCR_PYTHONS）",
+                               [venv, os.path.join(script_dir, "ocr_rapidocr.py")]))
+
+    win_ps = os.path.join(script_dir, "ocr_windows.ps1")
+    if os.name == "nt" and os.path.isfile(win_ps) and shutil.which("powershell.exe"):
+        candidates.append(("Windows 内置 OCR（零安装）",
+                           ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                            "-File", win_ps]))
+    # 注意：Windows OCR 走 -File，图片路径要接在参数末尾；run_batch 正是这么做的。
+
+    print("OCR 自检（图 %s）" % os.path.basename(probe_img))
+    print("%-34s %-10s %s" % ("后端", "耗时", "识别结果"))
+    print("-" * 78)
+
+    usable = []
+    for name, cmd in candidates:
+        t0 = time.time()
+        try:
+            blocks = ocr.run_batch(cmd, [probe_img], timeout=120)
+            dt = time.time() - t0
+            text = ocr.text_of(blocks.get(probe_img, []), 0.0)
+        except Exception as exc:
+            print("%-34s %-10s %s" % (name, "失败", str(exc).replace("\n", " ")[:40]))
+            continue
+        hit = ("OCR" in text.upper()) or ("SELF" in text.upper())
+        print("%-34s %-10s %s" % (name, "%.2fs" % dt,
+                                  ("✓ " if hit else "✗ ") + (text[:36] or "(空)")))
+        if hit:
+            usable.append((name, cmd, dt))
+
+    print("")
+    if usable:
+        # 选型按「够准」优先，不按「够快」优先：去重容错，但 find 要靠文字命中。
+        order = {"--ocr-cmd": 0, "RapidOCR": 1, "Windows": 2, "Tesseract": 3}
+
+        def rank(item):
+            for key, val in order.items():
+                if key in item[0]:
+                    return val
+            return 9
+
+        best = sorted(usable, key=lambda x: (rank(x), x[2]))[0]
+        fastest = min(usable, key=lambda x: x[2])
+        print("可用 %d 个后端。推荐 %s（%.2fs/次）" % (len(usable), best[0], best[2]))
+        print("建议命令：--ocr-cmd '" + json.dumps(best[1], ensure_ascii=False) + "'")
+        if fastest[0] != best[0]:
+            print("最快的是 %s（%.2fs/次）：只做文本去重够用，做关键词检索会漏（中文会认错字）"
+                  % (fastest[0], fastest[2]))
+    else:
+        print("没有可用的 OCR 后端 —— 不影响出图，只是没有屏幕文字、没有检索、没有文本去重。")
+
+    print("")
+    print("缺的时候怎么装（不会自动执行，复制粘贴前请先看一眼体积）：")
+    print("  · RapidOCR（推荐，CPU，模型随包）")
+    print("      pip install rapidocr-onnxruntime      # 约 +200MB（opencv 126 / onnxruntime 52 / numpy 51）")
+    print("      装完设 VV_OCR_PYTHONS=<该环境的 python.exe>")
+    print("  · Windows 内置 OCR（零安装，Win10+，本机已有 zh-Hans-CN / en-US）")
+    print("      无需安装，脚本已在 scripts/ocr_windows.ps1")
+    print("  · Tesseract（要另装语言包，不推荐中文场景）")
+
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    return 0 if usable else 1
+
+
 def cmd_find(a) -> int:
     """在证据包里按关键词检索屏幕文字，输出命中的时间戳与原帧路径。"""
     path = os.path.abspath(a.out_dir)
@@ -345,6 +474,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cell-width", type=int, default=None, dest="cell_width")
     s.add_argument("-o", "--out", required=True)
     s.set_defaults(func=cmd_strip)
+
+    ck = sub.add_parser("ocr-check", help="探测可用的 OCR 后端并实测速度；缺的只报价不安装")
+    ck.add_argument("--ocr-cmd", default=None, dest="ocr_cmd")
+    ck.set_defaults(func=cmd_ocr_check)
 
     fd = sub.add_parser("find", help="在证据包里按屏幕文字检索（需先带 --ocr-cmd 跑过）")
     fd.add_argument("out_dir", help="证据包目录，或直接给 keyframes.json")

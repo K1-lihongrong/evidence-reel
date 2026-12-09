@@ -70,18 +70,29 @@ def _norm(text: str) -> str:
     return "".join(text.split()).lower()
 
 
+def _xy(box) -> tuple[float, float]:
+    """取块左上角坐标。容忍 [[x,y],...]（四点框）和 [x,y]（Windows OCR 压平后）两种形状。"""
+    try:
+        first = box[0]
+        if isinstance(first, (int, float)):
+            return float(box[0]), float(box[1])
+        return float(first[0]), float(first[1])
+    except Exception:
+        return 0.0, 0.0
+
+
 def fingerprint(blocks: list[dict], min_score: float = 0.5) -> str:
     """文本指纹：按阅读顺序（先上后下、同高先左后右）拼起来，去掉空白。
 
     同一张卡即使讲者动作很大、文字位置有 1~2 像素漂移，指纹也完全相同。
     """
     usable = [b for b in blocks if float(b.get("score", 0)) >= min_score and b.get("text")]
-    usable.sort(key=lambda b: (round(b["box"][0][1] / 40.0), b["box"][0][0]))
+    usable.sort(key=lambda b: (round(_xy(b.get("box"))[1] / 40.0), _xy(b.get("box"))[0]))
     return "\u0001".join(_norm(b["text"]) for b in usable)
 
 
 def text_of(blocks: list[dict], min_score: float = 0.5) -> str:
     """给人看的一行文本（进 keyframes.json，不印在图面上）。"""
     usable = [b for b in blocks if float(b.get("score", 0)) >= min_score and b.get("text")]
-    usable.sort(key=lambda b: (round(b["box"][0][1] / 40.0), b["box"][0][0]))
+    usable.sort(key=lambda b: (round(_xy(b.get("box"))[1] / 40.0), _xy(b.get("box"))[0]))
     return " / ".join(str(b["text"]).strip() for b in usable)
