@@ -23,8 +23,15 @@ jobs:
 
       - name: 安装依赖与 ffmpeg
         run: |
+          set -o pipefail   # 没有它，下面带管道的检查会把失败吞掉（真踩过）
           python -m pip install --upgrade pip
           python -m pip install numpy pillow
+          # ubuntu-latest 自带 ffmpeg 但**不一定带 ffprobe**；显式装一次，别赌镜像
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          command -v ffmpeg ffprobe
           ffmpeg -version | head -1
           ffprobe -version | head -1
 
