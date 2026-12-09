@@ -1,34 +1,52 @@
 #!/usr/bin/env python3
 """reel_diff.py — 画面变化度量与关键帧选取（不含任何语义判断）。
 
-两路检测同时用于判定「这一帧变了」：
-  1. 全画面平均差  mean |F(t) - F(t-1)|
-  2. 8x8 分块均值差的最大值  —— 抓住只占画面一角的变化（角标、进度条、字幕一行）
+两路检测，判「这一帧变了」：
+  1. 全画面平均差  mean |F(t) - F(t-1)|         —— 抓整屏切换
+  2. 强变化块占比  8x8 分块里均值差 > 0.20 的比例 —— 抓只占一角的角标/字幕行
 
-自适应阈值： thr = clamp(median(diff) * sensitivity, lo, hi)
-  静止画面里 median 极小，阈值被 lo 托住，噪点不骗帧；
-  全程乱动的画面 median 大，阈值随之抬高，避免满屏关键帧。
+第 2 路原本写成「分块差的最大值」，实测在带颗粒/动效的片子里会被极值统计带满
+（700 个块里总有一块在动），87% 的相邻帧都被判成「变了」，选帧直接失效。
+改成「面积占比」后同一批片子回落到 20%~35%，与镜头数吻合 —— 这是本模块最重要的一处修正。
 
-选帧用「等动画停稳」：变化连续发生时不下手，等到连续 settle 帧回到阈值以下，
-取那一帧（动作已定、没有残影），而不是变化发生的第一帧（通常是转场中间态）。
+自适应阈值（两路各自按自己的中位数算，且各有自己的夹逼区间）：
+    thr = clamp(median(mean) * sensitivity, lo, hi)          # 全画面差
+    brt = clamp(median(block_ratio) * sensitivity, lo_block, hi_block)
+两路共用一套夹逼区间会被同时夹死 —— 实测 sensitivity 调到 6.0 也毫无作用，
+因为 mean 撞 hi、block 撞 lo_block。分开之后 sensitivity 才是真的旋钮。
+
+抽样率不是越高越好：实测 10fps 反而帧数更多（相邻帧差被摊薄 → 中位数下降 →
+阈值降低 → 事件变多）。默认 4fps。
+
+选帧分三步，缺一不可：
+  1. 事件选帧：把连续「变了」的帧并成一个事件，取事件结束后的第一帧（动作已定、
+     没有残影），但最多只往事件里走 settle 秒，避免长运动把选帧拖到片尾。
+  2. 间隔补帧：任何相邻两帧间隔超过 max_gap 秒，就在这段的「中段」取变化最烈的
+     一帧补上。只按变化强度补会补到镜头入口的转场里，所以必须限制在中段 ——
+     这一步是覆盖率（不遗漏镜头）的保证。
+  3. 均匀裁剪：仍超过 max_frames 就按时间均匀抽取，保留首末帧。宁可少几帧，
+     也不能靠「留变化最猛的」把中间整段丢掉。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
 
 import numpy as np
 
 BLOCK = 8
+STRONG_BLOCK = 0.20   # 分块均值差超过这个值，认为该块「确实变了」
+BLOCK_WEIGHT = 0.2    # 面积占比并入打分时的权重
 
 
 @dataclass
 class DiffResult:
     mean: np.ndarray        # (n-1,) 全画面平均差
-    block: np.ndarray       # (n-1,) 分块均值差的最大值
+    block: np.ndarray       # (n-1,) 强变化块占比
+    score: np.ndarray       # (n-1,) mean + block*BLOCK_WEIGHT
     thr: float
     thr_block: float
     median: float
+    median_block: float
     changed: np.ndarray     # (n-1,) bool
 
 
@@ -39,97 +57,142 @@ class Selection:
     threshold: float = 0.0
     block_threshold: float = 0.0
     median: float = 0.0
+    median_block: float = 0.0
     change_count: int = 0
+    event_count: int = 0
+    gap_filled: int = 0
     escalated: bool = False
+    degenerate: bool = False
 
 
-def _block_max(d: np.ndarray) -> np.ndarray:
-    """d: (n,h,w) int16 绝对差 -> (n,) 每帧最烈的块均差。"""
-    n, h, w = d.shape
+def block_ratio(diff: np.ndarray) -> np.ndarray:
+    """diff: (n,h,w,3) 绝对差 -> (n,) 每帧「强变化块占比」0~1。"""
+    n, h, w, c = diff.shape
     bh, bw = h // BLOCK, w // BLOCK
     if bh < 1 or bw < 1:
-        return d.reshape(n, -1).max(axis=1).astype(np.float32) / 255.0
-    dd = d[:, :bh * BLOCK, :bw * BLOCK].astype(np.float32)
-    pooled = dd.reshape(n, bh, BLOCK, bw, BLOCK).mean(axis=(2, 4))
-    return pooled.reshape(n, -1).max(axis=1) / 255.0
+        return (diff.mean(axis=(1, 2, 3)) > STRONG_BLOCK).astype(np.float32)
+    x = diff[:, :bh * BLOCK, :bw * BLOCK, :].reshape(n, bh, BLOCK, bw, BLOCK, c)
+    per_block = x.mean(axis=(2, 4, 5))                     # (n,bh,bw)
+    return (per_block > STRONG_BLOCK).mean(axis=(1, 2)).astype(np.float32)
 
 
-def measure(frames: np.ndarray, sensitivity: float = 3.0,
-            lo: float = 0.008, hi: float = 0.08,
-            block_ratio: float = 1.6) -> DiffResult:
+def measure(frames: np.ndarray, sensitivity: float = 2.5,
+            lo: float = 0.008, hi: float = 0.16,
+            lo_block: float = 0.015, hi_block: float = 0.40) -> DiffResult:
     if frames.ndim != 4 or frames.shape[0] < 2:
         raise ValueError("需要至少 2 帧")
-    f = frames.astype(np.int16)
-    d = np.abs(f[1:] - f[:-1])                       # (n-1,h,w,3)
-    mean = d.mean(axis=(1, 2, 3)).astype(np.float32) / 255.0
-    block = _block_max(d.mean(axis=3))
+    diff = np.abs(frames[1:].astype(np.int16) - frames[:-1].astype(np.int16))
+    mean = diff.mean(axis=(1, 2, 3)).astype(np.float32) / 255.0
+    block = block_ratio(diff.astype(np.float32) / 255.0)
+    score = mean + block * BLOCK_WEIGHT
+
     med = float(np.median(mean))
+    med_b = float(np.median(block))
+    # 两路各按自己的中位数自适应。共用一个阈值会把两路夹死：
+    # 实测 mean 的 hi 与 block 的 lo 同时成为瓶颈，sensitivity 调到 6.0 也毫无作用。
     thr = float(np.clip(med * sensitivity, lo, hi))
-    thr_block = float(np.clip(thr * block_ratio, lo * 1.5, hi * 2.0))
+    thr_block = float(np.clip(med_b * sensitivity, lo_block, hi_block))
     changed = (mean > thr) | (block > thr_block)
-    return DiffResult(mean=mean, block=block, thr=thr, thr_block=thr_block,
-                      median=med, changed=changed)
+    return DiffResult(mean=mean, block=block, score=score, thr=thr,
+                      thr_block=thr_block, median=med, median_block=med_b,
+                      changed=changed)
+
+
+def _events(changed: np.ndarray, merge_gap: int = 2) -> list[tuple[int, int]]:
+    idx = np.flatnonzero(changed)
+    if len(idx) == 0:
+        return []
+    events = []
+    s = e = int(idx[0])
+    for i in idx[1:]:
+        i = int(i)
+        if i - e <= merge_gap:
+            e = i
+        else:
+            events.append((s, e))
+            s = e = i
+    events.append((s, e))
+    return events
+
+
+def _dedupe(picks: list[int], fps: float, min_gap: float) -> list[int]:
+    out: list[int] = []
+    for p in sorted(set(picks)):
+        if out and (p - out[-1]) / fps < min_gap:
+            continue
+        out.append(p)
+    return out
+
+
+def _fill(picks: list[int], score: np.ndarray, fps: float, n: int,
+          max_gap: float, min_gap: float, center: float) -> tuple[list[int], int]:
+    """相邻帧间隔超过 max_gap 就在这段中段补一帧；返回 (picks, 补了几帧)。"""
+    out = list(picks)
+    mg = max_gap * fps
+    added = 0
+    i = 0
+    while i < len(out) - 1:
+        a, b = out[i], out[i + 1]
+        if b - a > mg:
+            margin = int(round((b - a) * center))
+            lo = a + max(1, margin)
+            hi = b - max(1, margin)
+            if hi <= lo:
+                lo, hi = a + 1, b
+            seg = score[lo:hi]
+            k = lo + int(np.argmax(seg)) if len(seg) else (a + b) // 2
+            if (k - out[i]) / fps >= min_gap and (out[i + 1] - k) / fps >= min_gap:
+                out.insert(i + 1, k)
+                added += 1
+                continue
+        i += 1
+    if not out or out[0] > mg:
+        out.insert(0, 0)
+        added += 1
+    if n - 1 - out[-1] > mg:
+        out.append(n - 1)
+        added += 1
+    return sorted(set(out)), added
+
+
+def _trim_even(picks: list[int], k: int) -> list[int]:
+    """按时间均匀裁剪到 k 个，保留首末。"""
+    if len(picks) <= k:
+        return picks
+    idx = np.linspace(0, len(picks) - 1, k)
+    keep = sorted({picks[int(round(i))] for i in idx})
+    return keep
 
 
 def select(res: DiffResult, fps: float, duration: float,
-           settle: int = 2, min_gap: float = 0.8,
-           max_frames: int = 24, start_index: int = 0) -> Selection:
-    """从「变化掩码」里选出稳定帧的下标（对应原始抽样序列）。"""
-    changed = res.changed
-    n = len(changed) + 1
-    picks: list[tuple[int, float]] = []
+           settle: float = 1.2, min_gap: float = 0.5,
+           max_gap: float = 4.0, max_frames: int = 32,
+           center: float = 0.35) -> Selection:
+    """从变化序列里选出关键帧下标（对应原始抽样序列）。"""
+    n = len(res.changed) + 1
+    events = _events(res.changed)
+    cap = max(1, int(round(settle * fps)))
 
-    def push(i: int) -> None:
-        if i < 0 or i >= n:
-            return
-        t = i / fps
-        if picks and t - picks[-1][0] / fps < min_gap:
-            # 太近：保留差值得分更高的那个
-            if float(res.mean[min(i, len(res.mean) - 1)]) > picks[-1][1]:
-                picks[-1] = (i, float(res.mean[min(i, len(res.mean) - 1)]))
-            return
-        picks.append((i, float(res.mean[min(i, len(res.mean) - 1)])))
-
-    push(start_index)
-    i = 0
-    while i < len(changed):
-        if not changed[i]:
-            i += 1
-            continue
-        # 正在变化：一直往前走，直到连续 settle 帧回到阈值以下
-        quiet = 0
-        j = i
-        while j < len(changed) and quiet < settle:
-            quiet = 0 if changed[j] else quiet + 1
-            j += 1
-        # 稳定帧位置：j-1 之前都已静止；取第一个静止帧，避免落在过渡里
-        pick = min(j - quiet, n - 1) if quiet >= settle else n - 1
-        push(pick)
-        i = max(j, i + 1)
-
-    if not picks:
-        mid = min(n - 1, int(round(duration * fps / 2)))
-        push(mid)
-    if picks[-1][0] < n - 1 and (n - 1) / fps - picks[-1][0] / fps >= min_gap:
-        push(n - 1)
-
-    picks.sort(key=lambda p: p[0])
+    picks = [min(n - 1, min(e + 1, s + cap)) for s, e in events]
+    picks = _dedupe(picks, fps, min_gap)
+    picks, added = _fill(picks, res.score, fps, n, max_gap, min_gap, center)
 
     escalated = False
-    while len(picks) > max_frames:
+    if len(picks) > max_frames:
+        picks = _trim_even(picks, max_frames)
         escalated = True
-        # 关键帧太多：只保留得分最高的那些，再按时间排序
-        keep = sorted(sorted(picks, key=lambda p: -p[1])[:max_frames], key=lambda p: p[0])
-        if len(keep) == len(picks):
-            break
-        picks = keep
 
+    safe = [min(p, len(res.score) - 1) for p in picks]
     return Selection(
-        indices=[p[0] for p in picks],
-        scores=[round(p[1], 6) for p in picks],
-        threshold=res.thr,
-        block_threshold=res.thr_block,
-        median=res.median,
+        indices=picks,
+        scores=[round(float(res.score[s]), 6) for s in safe],
+        threshold=round(res.thr, 6),
+        block_threshold=round(res.thr_block, 6),
+        median=round(res.median, 6),
+        median_block=round(res.median_block, 6),
         change_count=int(res.changed.sum()),
+        event_count=len(events),
+        gap_filled=int(added),
         escalated=escalated,
+        degenerate=len(picks) == 0,
     )

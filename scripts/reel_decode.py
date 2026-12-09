@@ -129,14 +129,24 @@ def probe(path: str) -> MediaInfo:
     )
 
 
+def _scale_h(width: int, src_w: int, src_h: int) -> int:
+    """ffmpeg scale=W:-2 的实际高度：按比例取整并保证偶数。"""
+    h = int(round(width * src_h / max(1, src_w) / 2.0)) * 2
+    return max(2, h)
+
+
 def sample_small(path: str, fps: float, width: int) -> tuple[np.ndarray, float]:
-    """按 fps 抽帧并缩到 width 宽，返回 (n,h,w,3) uint8 与真实 fps。"""
+    """按 fps 抽帧并缩到 width 宽，返回 (n,h,w,3) uint8 与抽样 fps。
+
+    输出高度由源宽高比直接算出（见 _scale_h），不再从字节数反推。
+    """
     info = probe(path)
-    vf = "fps=%s,scale=%d:-2:flags=area" % (_num(fps), width)
+    out_h = _scale_h(width, info.width, info.height)
+    vf = "fps=%s,scale=%d:%d:flags=area" % (_num(fps), width, out_h)
     raw = _run([ffmpeg(), "-v", "error", "-nostdin", "-i", path,
                 "-an", "-sn", "-dn", "-vf", vf, "-pix_fmt", "rgb24",
                 "-f", "rawvideo", "-"])
-    return _to_array(raw, width), fps
+    return _to_array(raw, width, out_h), fps
 
 
 def _num(x: float) -> str:
@@ -144,22 +154,17 @@ def _num(x: float) -> str:
     return s
 
 
-def _to_array(raw: bytes, width: int) -> np.ndarray:
+def _to_array(raw: bytes, width: int, height: int) -> np.ndarray:
+    """把 rawvideo 字节流还原成 (n,h,w,3)。宽高必须由调用方显式给出。"""
     if not raw:
         raise DecodeError("ffmpeg 没有输出任何帧")
-    # 宽定死，高由总字节数反推：raw = n * h * w * 3
-    n3 = len(raw) // 3
-    if n3 % width:
-        raise DecodeError("帧字节数不能整除宽度，缩放参数异常")
-    # 需要知道 h：先用一帧试探不可靠，改为由 ffmpeg 的 scale 保证 h 为偶数，
-    # 用 gcd 反推：h = 使 n3/(width*h) 为整数的那个。
-    for h in range(1, 8193):
-        if n3 % (width * h) == 0:
-            n = n3 // (width * h)
-            if n > 1 and h > 1:
-                arr = np.frombuffer(raw, dtype=np.uint8)
-                return arr.reshape(n, h, width, 3)
-    raise DecodeError("无法还原帧尺寸")
+    frame = width * height * 3
+    if len(raw) % frame:
+        raise DecodeError(
+            "帧字节数 %d 不是 %dx%d×3 的整数倍，缩放参数与实际输出不一致"
+            % (len(raw), width, height))
+    n = len(raw) // frame
+    return np.frombuffer(raw, dtype=np.uint8).reshape(n, height, width, 3)
 
 
 def grab(path: str, t: float, out: str, crop: Optional[tuple[int, int, int, int]] = None,
@@ -197,11 +202,7 @@ def strip(path: str, t0: float, t1: float, fps: float, band: str, out: str,
     dur = max(0.0, min(t1, info.duration) - t0)
     if dur <= 0:
         raise DecodeError("时间区间为空")
-    if cell_width:
-        cw = int(cell_width)
-    else:
-        cw = min(960, info.width)
-    ch_full = int(round(cw * info.height / max(1, info.width)))
+    cw = int(cell_width) if cell_width else min(960, info.width)
 
     if band == "full":
         box = (0, 0, info.width, info.height)
@@ -223,12 +224,14 @@ def strip(path: str, t0: float, t1: float, fps: float, band: str, out: str,
             raise DecodeError("band 需为 bottom:0.14 / top:.. / middle:.. / full / x,y,w,h")
         box = tuple(parts)  # type: ignore[assignment]
 
-    vf = "fps=%s,scale=%d:-2:flags=lanczos,crop=%d:%d:%d:%d" % (
-        _num(fps), cw, box[2], box[3], box[0], box[1])
+    bw, bh = max(2, box[2]), max(2, box[3])
+    out_h = _scale_h(cw, bw, bh)
+    vf = "fps=%s,crop=%d:%d:%d:%d,scale=%d:%d:flags=lanczos" % (
+        _num(fps), bw, bh, max(0, box[0]), max(0, box[1]), cw, out_h)
     raw = _run([ffmpeg(), "-v", "error", "-nostdin", "-ss", "%.3f" % t0,
                 "-t", "%.3f" % dur, "-i", path, "-an", "-sn", "-dn",
                 "-vf", vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
-    arr = _to_array(raw, cw)
+    arr = _to_array(raw, cw, out_h)
     n, h = arr.shape[0], arr.shape[1]
 
     try:
