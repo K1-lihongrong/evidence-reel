@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import reel_decode as dec          # noqa: E402
 import reel_diff as dif            # noqa: E402
 import reel_layout as lay          # noqa: E402
+import reel_ocr as ocr             # noqa: E402
 
 SCHEMA = "evidence-reel/1"
 
@@ -79,7 +80,55 @@ def cmd_keyframes(a) -> int:
         rel = "frames/" + name
         dec.grab(a.video, t, os.path.join(outdir, rel), quality=2)
         keyframes.append({"index": n, "t": t, "score": round(float(score), 6),
-                          "frame": rel})
+                          "frame": rel, "_idx": int(idx)})
+
+    # 3.5) 可选：OCR 出屏幕文字（进 JSON，不印在图上）
+    ocr_note = None
+    if a.ocr_cmd:
+        try:
+            blocks = ocr.run_batch(
+                ocr.parse_cmd(a.ocr_cmd),
+                [os.path.join(outdir, kf["frame"]) for kf in keyframes])
+            if os.environ.get("REEL_DEBUG"):
+                print("[debug] blocks=%d sample=%r want=%r"
+                      % (len(blocks), next(iter(blocks), None),
+                         os.path.join(outdir, keyframes[0]["frame"])), file=sys.stderr)
+            for kf in keyframes:
+                b = blocks.get(os.path.join(outdir, kf["frame"]), [])
+                kf["text"] = ocr.text_of(b, a.ocr_min_score)
+                kf["_fp"] = ocr.fingerprint(b, a.ocr_min_score)
+        except ocr.OcrError as exc:
+            ocr_note = str(exc)
+            print("OCR 未生效（继续出图）：%s" % exc, file=sys.stderr)
+
+    # 3.6) 可选：按文本指纹去重 —— 同一张卡、动作再大，文字不变就该丢
+    text_dropped = 0
+    if a.ocr_cmd and a.dedupe_text and any(kf.get("_fp") for kf in keyframes):
+        kept = []
+        for kf in keyframes:
+            if kept and kf.get("_fp"):
+                prev = kept[-1]
+                # 文本相同 + 画面变化面积不大 -> 认为信息没变
+                if kf["_fp"] == prev.get("_fp") and \
+                        dif.area_ratio(arr[prev["_idx"]], arr[kf["_idx"]]) < 0.5:
+                    text_dropped += 1
+                    continue
+            kept.append(kf)
+        for kf in keyframes:
+            if kf not in kept:
+                try:
+                    os.remove(os.path.join(outdir, kf["frame"]))
+                except OSError:
+                    pass
+        # 重新编号（新号一定 <= 旧号，升序改名不会撞车）
+        for n, kf in enumerate(kept, start=1):
+            new_rel = "frames/kf_%03d_%06.3fs.jpg" % (n, kf["t"])
+            if new_rel != kf["frame"]:
+                os.replace(os.path.join(outdir, kf["frame"]),
+                           os.path.join(outdir, new_rel))
+            kf["frame"] = new_rel
+            kf["index"] = n
+        keyframes = kept
 
     # 4) 按画幅自动排版总览图
     sheets = []
@@ -122,6 +171,9 @@ def cmd_keyframes(a) -> int:
             "max_gap": a.max_gap,
             "max_frames": a.max_frames,
             "dedupe_area": a.dedupe_area,
+            "dedupe_text": bool(a.ocr_cmd) and bool(a.dedupe_text),
+            "ocr": bool(a.ocr_cmd),
+            "ocr_min_score": a.ocr_min_score,
             "long_edge": a.long_edge,
             "min_cell_width": a.min_cell_width,
         },
@@ -134,12 +186,15 @@ def cmd_keyframes(a) -> int:
             "event_count": sel.event_count,
             "gap_filled": sel.gap_filled,
             "deduped": sel.deduped,
+            "text_deduped": text_dropped,
+            "ocr_error": ocr_note,
             "sampled_frames": int(arr.shape[0]),
             "escalated": sel.escalated,
             "degenerate": bool(sel.degenerate),
         },
         "layout": layout,
-        "keyframes": keyframes,
+        "keyframes": [{k: v for k, v in kf.items() if not k.startswith("_")}
+                      for kf in keyframes],
         "sheets": sheets,
     }
     with open(os.path.join(outdir, "keyframes.json"), "w", encoding="utf-8") as fh:
@@ -166,6 +221,42 @@ def cmd_keyframes(a) -> int:
         print("阈值 %.4f（median %.4f），变化 %d 处"
               % (doc["detect"]["threshold"], doc["detect"]["median_diff"],
                  doc["detect"]["changed_count"]))
+    return 0
+
+
+def cmd_find(a) -> int:
+    """在证据包里按关键词检索屏幕文字，输出命中的时间戳与原帧路径。"""
+    path = os.path.abspath(a.out_dir)
+    if os.path.isdir(path):
+        path = os.path.join(path, "keyframes.json")
+    if not os.path.isfile(path):
+        print("找不到 keyframes.json：%s" % path, file=sys.stderr)
+        return 2
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    base = os.path.dirname(path)
+    kw = a.keyword.strip().lower()
+    if not kw:
+        print("关键词为空", file=sys.stderr)
+        return 2
+    hits = []
+    for kf in doc.get("keyframes", []):
+        text = (kf.get("text") or "")
+        if kw in text.replace(" ", "").lower():
+            hits.append(kf)
+    if a.json:
+        print(json.dumps(hits, ensure_ascii=False))
+        return 0
+    if not hits:
+        print("没有命中。%s" % (
+            "这个证据包没有 OCR 文本（跑 keyframes 时加 --ocr-cmd）。"
+            if not any(kf.get("text") for kf in doc.get("keyframes", []))
+            else "命中 0 处。"))
+        return 1
+    print("命中 %d 处：" % len(hits))
+    for kf in hits:
+        print("  %6.2fs  %s  %s" % (kf["t"], kf["frame"],
+                                    (kf.get("text") or "")[:60]))
     return 0
 
 
@@ -216,6 +307,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "实测收益有限且可能伤召回，理由见 docs/参数与调参.md")
     k.add_argument("--long-edge", type=int, default=1600, dest="long_edge")
     k.add_argument("--min-cell-width", type=int, default=320, dest="min_cell_width")
+    k.add_argument("--ocr-cmd", default=None, dest="ocr_cmd",
+                   help="OCR 命令：接收 N 个图片路径，每图输出一行 JSON。"
+                        "形如 \"[\\\"python.exe\\\",\\\"ocr_rapidocr.py\\\"]\" 或一行命令。"
+                        "给了它才会把屏幕文字写进 keyframes.json")
+    k.add_argument("--dedupe-text", action="store_true", dest="dedupe_text",
+                   help="按 OCR 文本指纹去重：文字完全相同且画面变化面积 <0.5 就丢")
+    k.add_argument("--ocr-min-score", type=float, default=0.5, dest="ocr_min_score",
+                   help="OCR 置信度下限，低于它不计入文本指纹")
     k.add_argument("--no-sheets", action="store_true", help="只出 JSON 与原帧")
     k.add_argument("--json", action="store_true", help="单行 JSON 摘要输出")
     k.set_defaults(func=cmd_keyframes)
@@ -238,6 +337,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cell-width", type=int, default=None, dest="cell_width")
     s.add_argument("-o", "--out", required=True)
     s.set_defaults(func=cmd_strip)
+
+    fd = sub.add_parser("find", help="在证据包里按屏幕文字检索（需先带 --ocr-cmd 跑过）")
+    fd.add_argument("out_dir", help="证据包目录，或直接给 keyframes.json")
+    fd.add_argument("keyword")
+    fd.add_argument("--json", action="store_true", help="输出 JSON 数组")
+    fd.set_defaults(func=cmd_find)
     return p
 
 
