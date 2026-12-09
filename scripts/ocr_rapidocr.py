@@ -15,6 +15,11 @@ import sys
 
 
 def main(argv):
+    # 别指望调用方传了 PYTHONIOENCODING：Windows 默认 GBK，中文会变成替换字符。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
     paths = [p for p in argv if p and not p.startswith("-")]
     if not paths:
         print("用法: ocr_rapidocr.py 图1.jpg [图2.jpg ...]", file=sys.stderr)

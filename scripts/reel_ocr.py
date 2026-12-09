@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 
@@ -43,8 +44,15 @@ def run_batch(cmd: list[str], images: list[str], timeout: float = 900.0) -> dict
     if not images:
         return {}
     out: dict[str, list[dict]] = {}
+    # Windows 上子进程的 stdout 默认按 ANSI 代码页（GBK）编码，而我们按 UTF-8 读，
+    # 中文识别结果就会变成替换字符 —— 实测「熬夜负债·账单01」会读成「��ҹ��ծ���˵�01」。
+    # 对 Python 写的适配器，这两个变量就够了；其他语言自己在适配器里输出 UTF-8。
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
     proc = subprocess.run(cmd + images, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout)
+                          encoding="utf-8", errors="replace", timeout=timeout,
+                          env=env)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-6:]
         raise OcrError("OCR 命令退出码 %d：\n%s" % (proc.returncode, "\n".join(tail)))

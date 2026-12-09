@@ -1,10 +1,12 @@
-﻿# ocr_windows.ps1 - Windows 内置 OCR 适配器（零安装，无需 Python 依赖）
+# ocr_windows.ps1 - Windows 内置 OCR 适配器（零安装，无需 Python 依赖）
 # 契约同 scripts/ocr_rapidocr.py：接收 N 个图片路径，每个图输出一行 JSON。
 # 必须用 powershell.exe 5.1 运行（pwsh 7 加载不了 WinRT 类型）。
 # 注意：WinRT 类型先装进变量再用，别在后面的语句里直接写类型字面量 ——
 # -File 模式下类型字面量按解析期解析，而 WinRT 类型要到运行期才注册。
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Paths)
 $ErrorActionPreference = 'Stop'
+# 管道默认按控制台代码页输出，中文会乱码；钉成 UTF-8 与调用方的解码一致
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 $AsTaskExt = [System.WindowsRuntimeSystemExtensions]
 $OcrEngine = [Windows.Media.Ocr.OcrEngine, Windows.Media, ContentType=WindowsRuntime]
