@@ -68,7 +68,8 @@ def cmd_keyframes(a) -> int:
                       lo_block=a.thr_block_lo, hi_block=a.thr_block_hi)
     sel = dif.select(res, sfps, info.duration, settle=a.settle,
                      min_gap=a.min_gap, max_gap=a.max_gap,
-                     max_frames=a.max_frames)
+                     max_frames=a.max_frames, frames=arr,
+                     dedupe_area=a.dedupe_area)
 
     # 3) 每个选中点取原帧
     keyframes = []
@@ -120,6 +121,7 @@ def cmd_keyframes(a) -> int:
             "min_gap": a.min_gap,
             "max_gap": a.max_gap,
             "max_frames": a.max_frames,
+            "dedupe_area": a.dedupe_area,
             "long_edge": a.long_edge,
             "min_cell_width": a.min_cell_width,
         },
@@ -131,6 +133,7 @@ def cmd_keyframes(a) -> int:
             "changed_count": sel.change_count,
             "event_count": sel.event_count,
             "gap_filled": sel.gap_filled,
+            "deduped": sel.deduped,
             "sampled_frames": int(arr.shape[0]),
             "escalated": sel.escalated,
             "degenerate": bool(sel.degenerate),
@@ -208,6 +211,9 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--max-gap", type=float, default=4.0, dest="max_gap",
                    help="相邻关键帧最大间隔（秒），超过就在中段补帧，保证不漏镜头")
     k.add_argument("--max-frames", type=int, default=32, dest="max_frames")
+    k.add_argument("--dedupe-area", type=float, default=0.0, dest="dedupe_area",
+                   help="变化铺开面积低于此比例就并入上一帧，0=关闭（默认）。"
+                        "实测收益有限且可能伤召回，理由见 docs/参数与调参.md")
     k.add_argument("--long-edge", type=int, default=1600, dest="long_edge")
     k.add_argument("--min-cell-width", type=int, default=320, dest="min_cell_width")
     k.add_argument("--no-sheets", action="store_true", help="只出 JSON 与原帧")

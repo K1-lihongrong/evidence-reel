@@ -61,6 +61,7 @@ class Selection:
     change_count: int = 0
     event_count: int = 0
     gap_filled: int = 0
+    deduped: int = 0
     escalated: bool = False
     degenerate: bool = False
 
@@ -115,6 +116,33 @@ def _events(changed: np.ndarray, merge_gap: int = 2) -> list[tuple[int, int]]:
     return events
 
 
+def area_ratio(a: np.ndarray, b: np.ndarray, thr: float = STRONG_BLOCK) -> float:
+    """两帧之间「强变化块」占多大比例（0~1）。整体重绘接近 1，局部动作只有零点几。"""
+    d = np.abs(a.astype(np.int16) - b.astype(np.int16)).astype(np.float32) / 255.0
+    r = block_ratio(d[None, ...])
+    return float(r[0])
+
+
+def dedupe_by_area(picks: list[int], frames: np.ndarray, fps: float,
+                   min_area: float = 0.10) -> tuple[list[int], int]:
+    """变化铺开的面积太小，就认为「信息没变」，丢掉后一帧。
+
+    这是零依赖的近似：真正的「信息」是屏幕上的文字，比较像素只能近似。
+    实测能去掉 ratio 0.05~0.10 的近乎重复帧（同一张卡、讲者只是动了一下），
+    去不掉 ratio 0.15~0.3 的（同一张卡但人物动作大）—— 那要靠 OCR 比文本。
+    """
+    if min_area <= 0 or len(picks) < 2:
+        return list(picks), 0
+    out = [picks[0]]
+    dropped = 0
+    for p in picks[1:]:
+        if area_ratio(frames[out[-1]], frames[p]) < min_area:
+            dropped += 1
+            continue
+        out.append(p)
+    return out, dropped
+
+
 def _dedupe(picks: list[int], fps: float, min_gap: float) -> list[int]:
     out: list[int] = []
     for p in sorted(set(picks)):
@@ -167,7 +195,9 @@ def _trim_even(picks: list[int], k: int) -> list[int]:
 def select(res: DiffResult, fps: float, duration: float,
            settle: float = 1.2, min_gap: float = 0.5,
            max_gap: float = 4.0, max_frames: int = 32,
-           center: float = 0.35) -> Selection:
+           center: float = 0.35,
+           frames: np.ndarray | None = None,
+           dedupe_area: float = 0.0) -> Selection:
     """从变化序列里选出关键帧下标（对应原始抽样序列）。"""
     n = len(res.changed) + 1
     events = _events(res.changed)
@@ -175,6 +205,11 @@ def select(res: DiffResult, fps: float, duration: float,
 
     picks = [min(n - 1, min(e + 1, s + cap)) for s, e in events]
     picks = _dedupe(picks, fps, min_gap)
+    if frames is not None:
+        picks, dropped = dedupe_by_area(picks, frames, fps, min_area=dedupe_area)
+    else:
+        dropped = 0
+    # 补帧放在去重之后：去重可能把某个镜头唯一的帧删掉，靠 max_gap 再补回来。
     picks, added = _fill(picks, res.score, fps, n, max_gap, min_gap, center)
 
     escalated = False
@@ -193,6 +228,7 @@ def select(res: DiffResult, fps: float, duration: float,
         change_count=int(res.changed.sum()),
         event_count=len(events),
         gap_filled=int(added),
+        deduped=int(dropped),
         escalated=escalated,
         degenerate=len(picks) == 0,
     )
