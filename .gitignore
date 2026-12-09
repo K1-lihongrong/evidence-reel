@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 生成物：证据包体积大，不进版本库
+reports/out/
+out/
+
+# 媒体文件
+*.mp4
+*.mov
+*.mkv
+*.wav
+
+# 系统
+.DS_Store
+Thumbs.db
