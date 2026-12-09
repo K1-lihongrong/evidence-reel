@@ -9,11 +9,12 @@ reports/out/
 sample_out/
 out/
 
-# 媒体文件
+# 媒体文件（样片例外：随仓库走，供自检与回归）
 *.mp4
 *.mov
 *.mkv
 *.wav
+!tests/sample/*.mp4
 
 # 系统
 .DS_Store
